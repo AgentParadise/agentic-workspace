@@ -727,8 +727,11 @@ class DockerOperations:
         except ExecInspectError as e:
             raise _error("provider_unavailable", str(e)) from e
         for exec_id in ids:
-            if exec_carries(await self._exec_json(exec_id), tag):
-                return exec_id
+            try:
+                if exec_carries(await self._exec_json(exec_id), tag):
+                    return exec_id
+            except ExecInspectError as e:
+                raise _error("provider_unavailable", str(e)) from e
         return None
 
     async def _inspect_exec(self, exec_id: str) -> ExecState:

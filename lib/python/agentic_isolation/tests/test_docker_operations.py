@@ -130,6 +130,7 @@ system)
     case "$FAKE_DOCKER_INSPECT" in
     down) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
     garbage) printf 'not http'; exit 0 ;;
+    badjson) printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]'; exit 0 ;;
     esac
     if [ "$id" = "$decoy" ]; then
         tag=aw-operation-decoy; running=false; code=0
@@ -1687,6 +1688,7 @@ async def test_2430_the_daemon_exit_code_overrides_the_client(
     [
         ("INSPECT", "down", "Cannot connect"),
         ("INSPECT", "garbage", "HTTP"),
+        ("INSPECT", "badjson", "not a JSON object"),
         ("INSPECT", "404", "HTTP 404"),
         ("INSPECT", "nullcode", "no ExitCode"),
         ("EXECIDS", "none", "no exec tagged"),

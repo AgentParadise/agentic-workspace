@@ -114,6 +114,7 @@ def test_exec_state_reads_running_and_exit_code(body: dict[str, object], state: 
     "body",
     [
         b"not json",
+        b"\xff\xfe",
         b"[]",
         b'{"ExitCode": 0}',
         b'{"Running": "false", "ExitCode": 0}',
@@ -139,3 +140,16 @@ def test_exec_carries_matches_a_whole_argument_only() -> None:
     assert not exec_carries(
         b'{"ProcessConfig": {"arguments": "aw-operation-ab"}}', "aw-operation-ab"
     )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"HTTP/1.1 20\xb2 OK\r\n\r\n{}",
+        b"HTTP/1.1 200 OK\r\nContent-Length: \xb2\r\n\r\n{}",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n",
+    ],
+)
+def test_non_ascii_http_numbers_and_unterminated_chunks_raise_inspect_error(raw: bytes) -> None:
+    with pytest.raises(ExecInspectError):
+        parse_http_response(raw)

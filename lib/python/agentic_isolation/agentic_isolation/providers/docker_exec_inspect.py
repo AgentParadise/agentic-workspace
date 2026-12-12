@@ -72,6 +72,8 @@ def _dechunk(body: bytes) -> bytes:
         except ValueError as e:
             raise ExecInspectError(f"bad chunk size {size_line[:20]!r}") from e
         if size == 0:
+            if not (rest.startswith(b"\r\n") or b"\r\n\r\n" in rest):
+                raise ExecInspectError("chunked body missing terminating trailer")
             return bytes(out)
         if len(rest) < size + 2 or rest[size : size + 2] != b"\r\n":
             raise ExecInspectError("chunked body is truncated")
@@ -86,7 +88,12 @@ def parse_http_response(raw: bytes) -> tuple[int, bytes]:
         raise ExecInspectError(f"no complete HTTP response: {raw[:200]!r}")
     lines = head.decode("latin-1").split("\r\n")
     parts = lines[0].split(" ", 2)
-    if len(parts) < 2 or not parts[0].startswith("HTTP/1.") or not parts[1].isdigit():
+    if (
+        len(parts) < 2
+        or not parts[0].startswith("HTTP/1.")
+        or not parts[1].isascii()
+        or not parts[1].isdigit()
+    ):
         raise ExecInspectError(f"not an HTTP status line: {lines[0][:200]!r}")
     headers: dict[str, str] = {}
     for line in lines[1:]:
@@ -96,7 +103,7 @@ def parse_http_response(raw: bytes) -> tuple[int, bytes]:
     if "chunked" in headers.get("transfer-encoding", "").lower():
         body = _dechunk(body)
     elif (length := headers.get("content-length")) is not None:
-        if not length.isdigit() or len(body) < int(length):
+        if not length.isascii() or not length.isdigit() or len(body) < int(length):
             raise ExecInspectError(f"body shorter than Content-Length {length}")
         body = body[: int(length)]
     return int(parts[1]), body
@@ -105,7 +112,7 @@ def parse_http_response(raw: bytes) -> tuple[int, bytes]:
 def _inspect_body(body: bytes) -> dict[str, object]:
     try:
         value = json.loads(body)
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
         raise ExecInspectError(f"exec inspect is not JSON: {body[:200]!r}") from e
     if not isinstance(value, dict):
         raise ExecInspectError("exec inspect is not a JSON object")
