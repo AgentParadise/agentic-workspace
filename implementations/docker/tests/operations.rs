@@ -2324,3 +2324,21 @@ async fn exec_2430_an_exit_the_daemon_cannot_vouch_for_never_succeeds() {
         "a failing client code is kept"
     );
 }
+
+#[tokio::test]
+async fn exec_2430_only_the_exec_carrying_this_operations_tag_is_trusted() {
+    // A foreign exec, listed first in ExecIDs and still running, must not
+    // lend this operation its state.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("execs")).unwrap();
+    let decoy = format!("{}.tag", "0".repeat(64));
+    std::fs::write(dir.path().join("execs").join(decoy), "aw-operation-decoy").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "exit 7", 60))
+        .await
+        .unwrap();
+    let (status, _) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Failed);
+    assert_eq!(status.exit_code, Some(Some(7)), "{status:?}");
+}
