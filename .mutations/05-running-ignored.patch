@@ -1,0 +1,13 @@
+diff --git a/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py b/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
+index 67c3331..375ec8a 100644
+--- a/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
++++ b/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
+@@ -681,7 +681,7 @@ class DockerOperations:
+             except OperationFailure as e:
+                 self._unverified(operation, f"exec inspect: {e.error.message}")
+                 return unconfirmed
+-            if not state.running:
++            if True:
+                 if state.exit_code is None:
+                     self._unverified(operation, "exec inspect reports no ExitCode")
+                     return unconfirmed

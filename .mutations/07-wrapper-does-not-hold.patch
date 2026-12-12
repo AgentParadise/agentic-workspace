@@ -1,0 +1,13 @@
+diff --git a/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py b/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
+index 67c3331..cc62243 100644
+--- a/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
++++ b/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
+@@ -96,7 +96,7 @@ from agentic_isolation.providers.operation_spool import (
+ _OUTER = (
+     "IFS= read -r argv0; IFS= read -r line; inner=$1; shift; "
+     'setsid sh -c "$inner" "$argv0" "$line" "$@" & wait "$!"; '
+-    'status=$?; IFS= read -r ack || :; exit "$status"'
++    'status=$?; exit "$status"'
+ )
+ # Runs as session leader. Line one is the trusted pid and start time, then the
+ # marker line if one was given, then the workload replaces this shell, so

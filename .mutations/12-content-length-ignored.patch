@@ -1,0 +1,13 @@
+diff --git a/lib/python/agentic_isolation/agentic_isolation/providers/docker_exec_inspect.py b/lib/python/agentic_isolation/agentic_isolation/providers/docker_exec_inspect.py
+index 7d48076..4377075 100644
+--- a/lib/python/agentic_isolation/agentic_isolation/providers/docker_exec_inspect.py
++++ b/lib/python/agentic_isolation/agentic_isolation/providers/docker_exec_inspect.py
+@@ -98,7 +98,7 @@ def parse_http_response(raw: bytes) -> tuple[int, bytes]:
+     elif (length := headers.get("content-length")) is not None:
+         if not length.isdigit() or len(body) < int(length):
+             raise ExecInspectError(f"body shorter than Content-Length {length}")
+-        body = body[: int(length)]
++        pass
+     return int(parts[1]), body
+ 
+ 

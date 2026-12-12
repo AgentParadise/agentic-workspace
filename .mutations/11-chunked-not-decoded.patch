@@ -1,0 +1,13 @@
+diff --git a/lib/python/agentic_isolation/agentic_isolation/providers/docker_exec_inspect.py b/lib/python/agentic_isolation/agentic_isolation/providers/docker_exec_inspect.py
+index 7d48076..79d3572 100644
+--- a/lib/python/agentic_isolation/agentic_isolation/providers/docker_exec_inspect.py
++++ b/lib/python/agentic_isolation/agentic_isolation/providers/docker_exec_inspect.py
+@@ -94,7 +94,7 @@ def parse_http_response(raw: bytes) -> tuple[int, bytes]:
+         if colon:
+             headers[name.strip().lower()] = value.strip()
+     if "chunked" in headers.get("transfer-encoding", "").lower():
+-        body = _dechunk(body)
++        pass
+     elif (length := headers.get("content-length")) is not None:
+         if not length.isdigit() or len(body) < int(length):
+             raise ExecInspectError(f"body shorter than Content-Length {length}")

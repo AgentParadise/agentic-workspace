@@ -1,0 +1,13 @@
+diff --git a/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py b/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
+index 67c3331..1ceb26d 100644
+--- a/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
++++ b/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
+@@ -690,7 +690,7 @@ class DockerOperations:
+                         operation,
+                         f"client exited {client_code}; the daemon reports {state.exit_code}",
+                     )
+-                return state.exit_code
++                return state.exit_code or 0
+             if loop.time() >= deadline:
+                 break
+             await asyncio.sleep(0.1)
