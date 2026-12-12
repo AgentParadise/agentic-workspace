@@ -1751,10 +1751,10 @@ async def test_2430_every_launch_carries_its_own_tag(docker_env: Path) -> None:
     second = ops._operations[(await ops.start(_workspace(), _spec("true", key="k2"))).operation_id]
     assert first.tag != second.tag
     assert first.tag.startswith("aw-operation-") and len(first.tag) == len("aw-operation-") + 16
-    log = (docker_env / "docker.log").read_text()
-    assert f" {first.tag} " in log and f" {second.tag} " in log
     await _settled(ops, first.ref)
     await _settled(ops, second.ref)
+    log = (docker_env / "docker.log").read_text()
+    assert f" {first.tag} " in log and f" {second.tag} " in log
 
 
 def test_2430_the_wrapper_exits_only_once_its_stdin_closes() -> None:
