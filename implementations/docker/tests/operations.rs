@@ -83,7 +83,7 @@ printf '%s\n' "$*" >> '{log}'
 case "$1" in
 exec)
     AW_STANDIN='{dir}'; export AW_STANDIN
-    [ -e '{dir}/late-exec' ] && case " $* " in *" aw-operation "*) sleep 3 ;; esac
+    [ -e '{dir}/late-exec' ] && case " $* " in *" aw-operation-"*) sleep 3 ;; esac
     [ -e '{dir}/stopped' ] && exit 137
     shift
     while [ $# -gt 0 ]; do
@@ -101,7 +101,37 @@ exec)
         "$@" | awk -v r="$reaper" '{{ if ($2 == 1) $2 = 0; else if (r != "" && $2 == r) $2 = 1; print }}'
         exit 0
     fi
+    case "$4" in aw-operation-*)
+        mkdir -p '{dir}/execs'
+        id=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+        printf '%s' "$4" > "{dir}/execs/$id.tag"
+        script="trap 'echo \$? > {dir}/execs/$id.exit' EXIT
+$3"
+        shift 3
+        if [ -e '{dir}/cut' ]; then
+            mkfifo "{dir}/execs/$id.fifo"
+            exec 3<&0
+            sh -c "$script" "$@" <&3 >"{dir}/execs/$id.fifo" 2>&1 &
+            cat "{dir}/execs/$id.fifo" &
+            relay=$!
+            sleep "$(cat '{dir}/cut')"
+            kill "$relay"
+            exit 0
+        fi
+        exec sh -c "$script" "$@" ;;
+    esac
     exec "$@" ;;
+system)
+    [ -e '{dir}/inspect-down' ] && {{ echo 'Cannot connect to the Docker daemon' >&2; exit 1; }}
+    IFS= read -r req
+    cr=$(printf '\r')
+    while IFS= read -r h; do [ "$h" = "$cr" ] && break; done
+    id=${{req#GET /exec/}}; id=${{id%%/json*}}
+    tag=$(cat "{dir}/execs/$id.tag")
+    if [ -f "{dir}/execs/$id.exit" ]; then running=false; code=$(cat "{dir}/execs/$id.exit")
+    else running=true; code=0; fi
+    body="{{\"Running\":$running,\"ExitCode\":$code,\"ProcessConfig\":{{\"arguments\":[\"$tag\"]}}}}"
+    printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n%s' "${{#body}}" "$body" ;;
 stop)
     [ -e '{fail}' ] && exit 1
     [ -e '{dir}/stop-lies' ] && exit 0
@@ -115,6 +145,16 @@ stop)
 container)
     [ -e '{down}' ] && {{ echo 'Cannot connect to the Docker daemon' >&2; exit 1; }}
     [ -e '{gone}' ] && {{ echo 'Error: No such container: c1' >&2; exit 1; }}
+    if [ "$4" = '{{{{json .ExecIDs}}}}' ]; then
+        out=
+        for f in '{dir}'/execs/*.tag; do
+            [ -e "$f" ] || continue
+            id=${{f##*/}}; id=${{id%.tag}}
+            [ -f "{dir}/execs/$id.exit" ] || out="${{out:+$out,}}\"$id\""
+        done
+        echo "[$out]"
+        exit 0
+    fi
     [ -e '{dir}/removing' ] && {{ echo removing; exit 0; }}
     [ -e '{dir}/stopped' ] && {{ echo exited; exit 0; }}
     echo running ;;
@@ -2176,4 +2216,111 @@ pub(crate) mod hazards {
         assert!(out.contains(" 0 passed; 1 failed; 0 ignored;"), "{out}");
         Ok(())
     }
+}
+
+// syntropic137#2430: settle from the daemon's exec inspect. The stand-in
+// registers each operation's exec by its tag under `execs/`, an EXIT trap
+// records its status, and `system dial-stdio` answers `GET /exec/<id>/json`.
+// A `cut` file holding seconds cuts the stream then and exits 0 while the
+// exec runs on; an `inspect-down` file makes dial-stdio fail.
+
+async fn settled(ops: &DockerOperations, op: &OperationRef) -> (OperationStatus, Vec<u8>) {
+    let data = drain(ops, op, 1 << 16).await;
+    (ops.status(op).await.unwrap(), data)
+}
+
+fn verification(status: &OperationStatus) -> String {
+    status
+        .metadata
+        .get()
+        .get("exec_verification")
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn exec_2430_success_is_confirmed_by_exec_inspect() {
+    let dir = tempfile::tempdir().unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "echo ok", 60))
+        .await
+        .unwrap();
+    let (status, _) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Succeeded);
+    assert_eq!(status.exit_code, Some(Some(0)));
+    assert_eq!(verification(&status), "");
+    let log = std::fs::read_to_string(dir.path().join("docker.log")).unwrap();
+    assert!(
+        log.contains("container inspect -f {{json .ExecIDs}} c1"),
+        "{log}"
+    );
+    assert!(log.contains("system dial-stdio"), "{log}");
+}
+
+#[tokio::test]
+async fn exec_2430_a_cut_stream_with_the_exec_still_running_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cut"), "1").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "echo $$; exec sleep 30", 60))
+        .await
+        .unwrap();
+    let (status, data) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Failed, "{status:?}");
+    assert_eq!(status.exit_code, Some(None));
+    let why = verification(&status);
+    assert!(
+        why.contains("still running") && why.contains("client exit 0"),
+        "{why}"
+    );
+    let pid = String::from_utf8(data).unwrap().trim().to_owned();
+    assert!(
+        !pid.is_empty() && !alive(&pid),
+        "workload {pid} left running"
+    );
+}
+
+#[tokio::test]
+async fn exec_2430_a_cut_stream_reports_the_exit_code_the_daemon_records() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cut"), "1").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "sleep 2; exit 5", 60))
+        .await
+        .unwrap();
+    let (status, _) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Failed);
+    assert_eq!(status.exit_code, Some(Some(5)));
+    assert!(verification(&status).contains("daemon reports 5"));
+}
+
+#[tokio::test]
+async fn exec_2430_an_exit_the_daemon_cannot_vouch_for_never_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("inspect-down"), "").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "true", 60))
+        .await
+        .unwrap();
+    let (status, _) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Failed);
+    assert_eq!(status.exit_code, Some(None));
+    assert!(
+        verification(&status).contains("Cannot connect"),
+        "{status:?}"
+    );
+    let op = ops
+        .start(&workspace(), spec("k2", "exit 3", 60))
+        .await
+        .unwrap();
+    let (status, _) = settled(&ops, &op).await;
+    assert_eq!(
+        status.exit_code,
+        Some(Some(3)),
+        "a failing client code is kept"
+    );
 }

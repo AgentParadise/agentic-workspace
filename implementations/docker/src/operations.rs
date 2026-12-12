@@ -10,7 +10,18 @@
 //! signal, escalates to `docker stop`, itself confirmed by the container's
 //! state before the cancel is. The shell scripts are the Python
 //! provider's, byte for byte, so both languages cancel the same way.
+//!
+//! An operation settles from the daemon's exec inspect, never from the exec
+//! client's exit code alone: the client exits 0 when its stream is cut while
+//! the exec still runs (syntropic137#2430). The wrapper carries a per-launch
+//! tag and is held by its stdin until the exec is found by that tag in the
+//! container's ExecIDs; settlement then reads `Running: false` and `ExitCode`.
+//! Still running after its stream ended: terminated and `failed`. Anything
+//! the daemon cannot vouch for is `failed`, never `succeeded`.
 
+use crate::exec_inspect::{
+    ExecState, exec_carries, exec_request, parse_exec_ids, parse_exec_state, parse_http_response,
+};
 use agentic_workspace_core::operations::{
     CredentialDelivery, CredentialResolver, EnforceableLimits, ErrorKind, FinalizationOutcome,
     FinalizationStage, FinalizationState, NonEmpty, ObservationDescriptor, ObservationIntegrity,
@@ -19,6 +30,7 @@ use agentic_workspace_core::operations::{
     SupportsOperations, WorkspaceRef,
 };
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasher, Hasher};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -29,7 +41,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::process::Command;
 use tokio::sync::Notify;
 
-const OUTER: &str = r#"IFS= read -r argv0; IFS= read -r line; inner=$1; shift; setsid sh -c "$inner" "$argv0" "$line" "$@" & wait "$!""#;
+const OUTER: &str = r#"IFS= read -r argv0; IFS= read -r line; inner=$1; shift; setsid sh -c "$inner" "$argv0" "$line" "$@" & wait "$!"; status=$?; IFS= read -r ack || :; exit "$status""#;
 const INNER: &str = r#"printf "%s %s\n" "$$" "$(cut -d" " -f22 /proc/$$/stat)"; [ -n "$1" ] && printf "%s\n" "$1"; shift; exec "$@""#;
 const PROCESSES: &str = r#"for s in /proc/[0-9]*/stat; do st=$(cat "$s" 2>/dev/null) || continue; set -- ${st##*) }; [ "$1" = Z ] && continue; pid=${s#/proc/}; echo "${pid%/stat} $2 $3 ${20}"; done"#;
 const SIGNAL: &str = r#"start_of() { st=$(cat /proc/$1/stat 2>/dev/null) || return 0; set -- ${st##*) }; echo "${20}"; }; in_group() { for s in /proc/[0-9]*/stat; do st=$(cat "$s" 2>/dev/null) || continue; set -- ${st##*) }; [ "$1" != Z ] && [ "$3" = "$group" ] && return 0; done; return 1; }; sig=$1; group=$2; group_start=$3; shift 3; failed=0; if [ -n "$group" ]; then cur=$(start_of "$group"); if [ -z "$cur" ] || [ "$cur" = "$group_start" ]; then if ! err=$(kill -s "$sig" -- "-$group" 2>&1) && in_group; then echo "group $group: $err" >&2; failed=1; fi; fi; fi; while [ $# -ge 2 ]; do cur=$(start_of "$1"); if [ "$cur" = "$2" ] && ! err=$(kill -s "$sig" "$1" 2>&1) && [ "$(start_of "$1")" = "$2" ]; then echo "pid $1: $err" >&2; failed=1; fi; shift 2; done; exit $failed"#;
@@ -47,6 +59,11 @@ const CLIENT_EXIT: Duration = Duration::from_secs(10);
 const TIMEOUT_GRACE: Duration = Duration::from_secs(1);
 /// How long settlement waits out a container removal in progress.
 const REMOVAL_WAIT: Duration = Duration::from_secs(30);
+/// How long settlement waits for the daemon to report `Running: false` once
+/// the stream ended; an exec still running after this had its stream cut.
+const EXEC_EXIT: Duration = Duration::from_secs(5);
+/// Bound on identifying an exec and on each exec inspect.
+const CONTROL: Duration = Duration::from_secs(30);
 
 /// What `docker container inspect` says of an operation's container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,10 +286,18 @@ struct Progress {
     /// still wait on the container's presence.
     client_finished: bool,
     client_code: Option<i32>,
+    /// The daemon's id for this exec, once found by `Operation::tag`.
+    exec_id: Option<String>,
+    /// Identification has finished, found or not.
+    identified: bool,
+    /// Why the outcome could not be taken from the daemon.
+    verification: Vec<String>,
 }
 
 struct Operation {
     reference: OperationRef,
+    /// The wrapper's $0, unique per launch: how its exec is found.
+    tag: String,
     spec: OperationSpec,
     /// The caller's registration; a same-key replay must register an equal set.
     redaction: Redaction,
@@ -341,6 +366,9 @@ impl Operation {
         if !p.output_failures.is_empty() {
             metadata.insert("output_failure".into(), p.output_failures.join("; "));
         }
+        if !p.verification.is_empty() {
+            metadata.insert("exec_verification".into(), p.verification.join("; "));
+        }
         OperationStatus {
             schema: Some(StatusSchema::V1),
             operation: self.reference.clone(),
@@ -395,6 +423,70 @@ impl Docker {
             .run(&["container", "inspect", "-f", "{{.State.Status}}", container])
             .await?;
         presence(code, &out).map_err(|why| format!("{container}: {why}"))
+    }
+
+    /// `GET /exec/{id}/json` through `docker system dial-stdio`; non-200 is an
+    /// error. stdin stays open until the reply is read: a half-closed
+    /// connection can be taken for a client that went away.
+    async fn exec_json(&self, id: &str) -> Result<Vec<u8>, String> {
+        let request = exec_request(id)?;
+        let exchange = async {
+            let mut child = Command::new(self.0.as_path())
+                .args(["system", "dial-stdio"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(|e| format!("docker system dial-stdio: {e}"))?;
+            let mut stdin = child.stdin.take().expect("piped");
+            let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
+            stdin
+                .write_all(request.as_bytes())
+                .await
+                .map_err(|e| format!("dial-stdio: {e}"))?;
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let (read_out, _) = tokio::join!(
+                stdout.as_mut().expect("piped").read_to_end(&mut out),
+                stderr.as_mut().expect("piped").read_to_end(&mut err)
+            );
+            read_out.map_err(|e| format!("dial-stdio: {e}"))?;
+            drop(stdin);
+            let code = child.wait().await.ok().and_then(|s| s.code());
+            Ok::<_, String>((out, err, code))
+        };
+        let (out, err, code) = tokio::time::timeout(CONTROL, exchange)
+            .await
+            .map_err(|_| format!("exec inspect did not answer within {}s", CONTROL.as_secs()))??;
+        let (status, body) = parse_http_response(&out).map_err(|e| {
+            let detail = String::from_utf8_lossy(&err);
+            format!("{e}; dial-stdio exit {code:?}: {}", detail.trim())
+        })?;
+        if status != 200 {
+            let detail = String::from_utf8_lossy(&body);
+            return Err(format!("exec inspect: HTTP {status}: {}", detail.trim()));
+        }
+        Ok(body)
+    }
+
+    /// The id of the running exec whose arguments carry `tag`, if any.
+    async fn find_exec(&self, container: &str, tag: &str) -> Result<Option<String>, String> {
+        let (code, out) = self
+            .run(&["container", "inspect", "-f", "{{json .ExecIDs}}", container])
+            .await?;
+        if code != 0 {
+            return Err(format!("listing execs of {container}: {}", out.trim()));
+        }
+        for id in parse_exec_ids(&out)? {
+            if exec_carries(&self.exec_json(&id).await?, tag) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn inspect_exec(&self, id: &str) -> Result<ExecState, String> {
+        parse_exec_state(&self.exec_json(id).await?)
     }
 
     /// Settle a finished client's operation. A workload whose container is
@@ -811,7 +903,12 @@ impl DockerOperations {
             })
     }
 
-    fn client_argv(container: &str, spec: &OperationSpec, secrets: &[String]) -> Vec<String> {
+    fn client_argv(
+        container: &str,
+        spec: &OperationSpec,
+        secrets: &[String],
+        tag: &str,
+    ) -> Vec<String> {
         let workdir = format!(
             "/workspace/{}",
             spec.working_directory.as_str().trim_end_matches('/')
@@ -823,7 +920,7 @@ impl DockerOperations {
         for name in secrets {
             argv.extend(["-e".to_owned(), name.clone()]);
         }
-        argv.extend([container, "sh", "-c", OUTER, "aw-operation", INNER].map(String::from));
+        argv.extend([container, "sh", "-c", OUTER, tag, INNER].map(String::from));
         argv.extend(spec.argv.as_slice().iter().cloned());
         argv
     }
@@ -856,8 +953,12 @@ impl DockerOperations {
                 .expect("non-empty"),
             operation_key: spec.operation_key.clone(),
         };
+        let random = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        let tag = format!("aw-operation-{:016x}", random ^ sequence);
         let mut child = Command::new(self.docker.0.as_path())
-            .args(Self::client_argv(container, &spec, &names))
+            .args(Self::client_argv(container, &spec, &names, &tag))
             .envs(secrets)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -879,6 +980,7 @@ impl DockerOperations {
         let mut stdin = child.stdin.take().expect("piped");
         let operation = Arc::new(Operation {
             reference,
+            tag,
             container: container.to_owned(),
             started_at: now_rfc3339(),
             progress: Mutex::new(Progress {
@@ -899,14 +1001,18 @@ impl DockerOperations {
                 output_failures: Vec::new(),
                 client_finished: false,
                 client_code: None,
+                exec_id: None,
+                identified: false,
+                verification: Vec::new(),
             }),
             changed: Notify::new(),
             spec,
             redaction,
         });
         // A failed write means the client already died; `collect` settles it.
+        // stdin stays open: the wrapper exits only once `identify` drops it.
         let _ = stdin.write_all(preamble.as_bytes()).await;
-        drop(stdin);
+        tokio::spawn(identify(self.docker.clone(), operation.clone(), stdin));
         tokio::spawn(collect(self.docker.clone(), operation.clone(), child));
         Ok(operation)
     }
@@ -971,13 +1077,104 @@ async fn collect(docker: Docker, op: Arc<Operation>, mut child: tokio::process::
             ))
         });
     }
+    op.update(|p| p.leader_known = true);
+    let requested = op.lock().requested;
+    let code = match requested {
+        None => verified_code(&docker, &op, code).await,
+        Some(_) => code,
+    };
     op.update(|p| {
         p.finish_output();
-        p.leader_known = true;
         p.client_finished = true;
         p.client_code = code;
     });
     docker.settle(&op, true).await;
+}
+
+/// Find this operation's exec id once the launch header has come, while the
+/// wrapper cannot exit, then release the wrapper by dropping its stdin.
+async fn identify(docker: Docker, op: Arc<Operation>, stdin: tokio::process::ChildStdin) {
+    while !op.wait_for(CONTROL, |p| p.leader_known).await {}
+    let found = if op.lock().leader.is_none() {
+        Err("no launch header, so the exec was never identified".to_owned())
+    } else {
+        match tokio::time::timeout(CONTROL, docker.find_exec(&op.container, &op.tag)).await {
+            Ok(Ok(Some(id))) => Ok(id),
+            Ok(Ok(None)) => Err(format!("no exec tagged {} in the container", op.tag)),
+            Ok(Err(why)) => Err(format!("identifying the exec: {why}")),
+            Err(_) => Err(format!(
+                "identifying the exec took over {}s",
+                CONTROL.as_secs()
+            )),
+        }
+    };
+    drop(stdin);
+    op.update(|p| {
+        match found {
+            Ok(id) => p.exec_id = Some(id),
+            Err(why) => p.verification.push(why),
+        }
+        p.identified = true;
+    });
+}
+
+/// The exit code the daemon reports, or None when it cannot vouch for one.
+/// The client's code is kept only when it already says failure; an exec
+/// still running after its stream ended is terminated, as a timeout's is.
+async fn verified_code(docker: &Docker, op: &Operation, client: Option<i32>) -> Option<i32> {
+    let unconfirmed = client.filter(|code| *code != 0);
+    let note = |why: String| op.update(|p| p.verification.push(why));
+    while !op.wait_for(CONTROL, |p| p.identified).await {}
+    let Some(id) = op.lock().exec_id.clone() else {
+        return unconfirmed;
+    };
+    let shown = client.map_or("none".to_owned(), |c| c.to_string());
+    let deadline = tokio::time::Instant::now() + EXEC_EXIT;
+    loop {
+        match docker.inspect_exec(&id).await {
+            Err(why) => {
+                note(format!("exec inspect: {why}"));
+                return unconfirmed;
+            }
+            Ok(ExecState {
+                running: false,
+                exit_code: None,
+            }) => {
+                note("exec inspect reports no ExitCode".to_owned());
+                return unconfirmed;
+            }
+            Ok(ExecState {
+                running: false,
+                exit_code: Some(code),
+            }) => {
+                if client.map(i64::from) != Some(code) {
+                    note(format!("client exited {shown}; the daemon reports {code}"));
+                }
+                return i32::try_from(code).ok();
+            }
+            Ok(_) if tokio::time::Instant::now() >= deadline => break,
+            Ok(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+    note(format!(
+        "exec still running {}s after its stream ended (client exit {shown}): \
+         the stream was cut; terminating it",
+        EXEC_EXIT.as_secs()
+    ));
+    let first = {
+        let mut p = op.lock();
+        p.requested.is_none() && !std::mem::replace(&mut p.terminating, true)
+    };
+    if first {
+        let result = docker.terminate(op, TIMEOUT_GRACE).await;
+        op.update(|p| {
+            p.terminating = false;
+            if let Err(e) = result {
+                p.failures.push(e.message.to_string());
+            }
+        });
+    }
+    None
 }
 
 /// Read both pipes to their ends, each independently and in its own order.
@@ -1299,6 +1496,7 @@ mod tests {
             }))
             .unwrap(),
             spec,
+            tag: "aw-operation-test".into(),
             container: "c1".into(),
             started_at: now_rfc3339(),
             progress: Mutex::new(Progress {
@@ -1319,6 +1517,9 @@ mod tests {
                 output_failures: Vec::new(),
                 client_finished: false,
                 client_code: None,
+                exec_id: None,
+                identified: false,
+                verification: Vec::new(),
             }),
             changed: Notify::new(),
             redaction: Redaction::default(),
@@ -1623,5 +1824,25 @@ mod tests {
         let now = now_rfc3339();
         assert_eq!(now.len(), 20, "{now}");
         assert!(now.ends_with('Z') && now.as_bytes()[10] == b'T', "{now}");
+    }
+
+    /// Holding the exec in ExecIDs until it is identified (#2430); status kept.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_wrapper_exits_only_once_its_stdin_closes() {
+        use std::io::Write;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", OUTER, "aw-operation-t", INNER, "sh", "-c", "exit 7"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"sh\n\n").unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(child.try_wait().unwrap().is_none());
+        drop(stdin);
+        assert_eq!(child.wait().unwrap().code(), Some(7));
     }
 }
