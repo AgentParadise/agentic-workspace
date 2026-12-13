@@ -1,5 +1,6 @@
 //! Docker implementation of the provider-neutral workspace lifecycle.
 
+mod exec_inspect;
 pub mod operations;
 
 use agentic_workspace_core::{

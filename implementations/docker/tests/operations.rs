@@ -83,7 +83,7 @@ printf '%s\n' "$*" >> '{log}'
 case "$1" in
 exec)
     AW_STANDIN='{dir}'; export AW_STANDIN
-    [ -e '{dir}/late-exec' ] && case " $* " in *" aw-operation "*) sleep 3 ;; esac
+    [ -e '{dir}/late-exec' ] && case " $* " in *" aw-operation-"*) sleep 3 ;; esac
     [ -e '{dir}/stopped' ] && exit 137
     shift
     while [ $# -gt 0 ]; do
@@ -101,7 +101,47 @@ exec)
         "$@" | awk -v r="$reaper" '{{ if ($2 == 1) $2 = 0; else if (r != "" && $2 == r) $2 = 1; print }}'
         exit 0
     fi
+    case "$4" in aw-operation-*)
+        mkdir -p '{dir}/execs'
+        id=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+        printf '%s' "$4" > "{dir}/execs/$id.tag"
+        script="trap 'echo \$? > {dir}/execs/$id.exit' EXIT
+$3"
+        shift 3
+        if [ -e '{dir}/cut-before-header' ]; then
+            exec 3<&0
+            sh -c "$script" "$@" <&3 >/dev/null 2>&1 &
+            exit 0
+        fi
+        if [ -e '{dir}/cut' ]; then
+            mkfifo "{dir}/execs/$id.fifo"
+            exec 3<&0
+            sh -c "$script" "$@" <&3 >"{dir}/execs/$id.fifo" 2>&1 &
+            cat "{dir}/execs/$id.fifo" &
+            relay=$!
+            sleep "$(cat '{dir}/cut')"
+            kill "$relay"
+            exit 0
+        fi
+        exec sh -c "$script" "$@" ;;
+    esac
     exec "$@" ;;
+system)
+    [ -e '{dir}/inspect-down' ] && {{ echo 'Cannot connect to the Docker daemon' >&2; exit 1; }}
+    IFS= read -r req
+    cr=$(printf '\r')
+    while IFS= read -r h; do [ "$h" = "$cr" ] && break; done
+    id=${{req#GET /exec/}}; id=${{id%%/json*}}
+    if [ ! -f "{dir}/execs/$id.tag" ]; then
+        body='{{"message":"No such exec instance"}}'
+        printf 'HTTP/1.1 404 Not Found\r\nContent-Length: %s\r\n\r\n%s' "${{#body}}" "$body"
+        exit 0
+    fi
+    tag=$(cat "{dir}/execs/$id.tag")
+    if [ -f "{dir}/execs/$id.exit" ]; then running=false; code=$(cat "{dir}/execs/$id.exit")
+    else running=true; code=0; fi
+    body="{{\"Running\":$running,\"ExitCode\":$code,\"ProcessConfig\":{{\"arguments\":[\"$tag\"]}}}}"
+    printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n%s' "${{#body}}" "$body" ;;
 stop)
     [ -e '{fail}' ] && exit 1
     [ -e '{dir}/stop-lies' ] && exit 0
@@ -115,6 +155,21 @@ stop)
 container)
     [ -e '{down}' ] && {{ echo 'Cannot connect to the Docker daemon' >&2; exit 1; }}
     [ -e '{gone}' ] && {{ echo 'Error: No such container: c1' >&2; exit 1; }}
+    if [ "$4" = '{{{{json .ExecIDs}}}}' ]; then
+        out=
+        for f in '{dir}'/execs/*.vanished; do
+            [ -e "$f" ] || continue
+            id=${{f##*/}}; id=${{id%.vanished}}
+            out="${{out:+$out,}}\"$id\""
+        done
+        for f in '{dir}'/execs/*.tag; do
+            [ -e "$f" ] || continue
+            id=${{f##*/}}; id=${{id%.tag}}
+            [ -f "{dir}/execs/$id.exit" ] || out="${{out:+$out,}}\"$id\""
+        done
+        echo "[$out]"
+        exit 0
+    fi
     [ -e '{dir}/removing' ] && {{ echo removing; exit 0; }}
     [ -e '{dir}/stopped' ] && {{ echo exited; exit 0; }}
     echo running ;;
@@ -2176,4 +2231,274 @@ pub(crate) mod hazards {
         assert!(out.contains(" 0 passed; 1 failed; 0 ignored;"), "{out}");
         Ok(())
     }
+}
+
+// syntropic137#2430: settle from the daemon's exec inspect. The stand-in
+// registers each operation's exec by its tag under `execs/`, an EXIT trap
+// records its status, and `system dial-stdio` answers `GET /exec/<id>/json`.
+// A `cut` file holding seconds cuts the stream then and exits 0 while the
+// exec runs on; an `inspect-down` file makes dial-stdio fail.
+
+async fn settled(ops: &DockerOperations, op: &OperationRef) -> (OperationStatus, Vec<u8>) {
+    let data = drain(ops, op, 1 << 16).await;
+    (ops.status(op).await.unwrap(), data)
+}
+
+fn verification(status: &OperationStatus) -> String {
+    status
+        .metadata
+        .get()
+        .get("exec_verification")
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn exec_2430_success_is_confirmed_by_exec_inspect() {
+    let dir = tempfile::tempdir().unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "echo ok", 60))
+        .await
+        .unwrap();
+    let (status, _) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Succeeded);
+    assert_eq!(status.exit_code, Some(Some(0)));
+    assert_eq!(verification(&status), "");
+    let log = std::fs::read_to_string(dir.path().join("docker.log")).unwrap();
+    assert!(
+        log.contains("container inspect -f {{json .ExecIDs}} c1"),
+        "{log}"
+    );
+    assert!(log.contains("system dial-stdio"), "{log}");
+}
+
+#[tokio::test]
+async fn exec_2430_a_cut_stream_with_the_exec_still_running_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cut"), "1").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "echo $$; exec sleep 30", 60))
+        .await
+        .unwrap();
+    let (status, data) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Failed, "{status:?}");
+    assert_eq!(status.exit_code, Some(None));
+    let why = verification(&status);
+    assert!(
+        why.contains("still running") && why.contains("client exit 0"),
+        "{why}"
+    );
+    let pid = String::from_utf8(data).unwrap().trim().to_owned();
+    assert!(
+        !pid.is_empty() && !alive(&pid),
+        "workload {pid} left running"
+    );
+}
+
+#[tokio::test]
+async fn exec_2430_a_cut_stream_reports_the_exit_code_the_daemon_records() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cut"), "1").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "sleep 2; exit 5", 60))
+        .await
+        .unwrap();
+    let (status, _) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Failed);
+    assert_eq!(status.exit_code, Some(Some(5)));
+    assert!(verification(&status).contains("daemon reports 5"));
+}
+
+#[tokio::test]
+async fn exec_2430_an_exit_the_daemon_cannot_vouch_for_never_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("inspect-down"), "").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "true", 60))
+        .await
+        .unwrap();
+    let (status, _) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Failed);
+    assert_eq!(status.exit_code, Some(None));
+    assert!(
+        verification(&status).contains("Cannot connect"),
+        "{status:?}"
+    );
+    let op = ops
+        .start(&workspace(), spec("k2", "exit 3", 60))
+        .await
+        .unwrap();
+    let (status, _) = settled(&ops, &op).await;
+    assert_eq!(
+        status.exit_code,
+        Some(Some(3)),
+        "a failing client code is kept"
+    );
+}
+
+#[tokio::test]
+async fn exec_2430_only_the_exec_carrying_this_operations_tag_is_trusted() {
+    // A foreign exec, listed first in ExecIDs and still running, must not
+    // lend this operation its state.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("execs")).unwrap();
+    let decoy = format!("{}.tag", "0".repeat(64));
+    std::fs::write(dir.path().join("execs").join(decoy), "aw-operation-decoy").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "exit 7", 60))
+        .await
+        .unwrap();
+    let (status, _) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Failed);
+    assert_eq!(status.exit_code, Some(Some(7)), "{status:?}");
+}
+
+#[tokio::test]
+async fn exec_2430_a_cut_stream_with_failed_identification_terminates_the_workload() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cut"), "1").unwrap();
+    std::fs::write(dir.path().join("inspect-down"), "").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "echo $$; exec sleep 30", 60))
+        .await
+        .unwrap();
+    let (status, data) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Failed, "{status:?}");
+    assert_eq!(status.exit_code, Some(None));
+    let pid = String::from_utf8(data).unwrap().trim().to_owned();
+    assert!(
+        !pid.is_empty() && !alive(&pid),
+        "workload {pid} survived failed identification after stream cut"
+    );
+}
+
+#[tokio::test]
+async fn exec_2430_a_cut_stream_with_failed_inspect_cleans_up_and_retries_if_terminate_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cut"), "1").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "echo $$; exec sleep 30", 60))
+        .await
+        .unwrap();
+    let page = ops
+        .observe(
+            &op,
+            ObserveRequest {
+                cursor: None,
+                max_bytes: 4096,
+                wait: Duration::from_secs(5),
+            },
+        )
+        .await
+        .unwrap();
+    let pid = String::from_utf8(STANDARD.decode(page.data_b64.as_str()).unwrap())
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert!(alive(&pid), "{pid:?}");
+    // Wait until identification has inspected the exec, then fail both exec
+    // inspect and termination while the stream cuts. The operation must stay
+    // non-terminal so finalize can retry termination once the fault clears.
+    for _ in 0..50 {
+        let log = std::fs::read_to_string(dir.path().join("docker.log")).unwrap_or_default();
+        if log.contains("system dial-stdio") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    std::fs::write(dir.path().join("inspect-down"), "").unwrap();
+    std::fs::write(dir.path().join("fail"), "").unwrap();
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert_eq!(
+        ops.status(&op).await.unwrap().state,
+        OperationState::Running,
+        "must not mark terminal while cleanup failed"
+    );
+    assert!(alive(&pid));
+    std::fs::remove_file(dir.path().join("fail")).unwrap();
+    let outcome = serde_json::to_value(ops.finalize(&workspace()).await).unwrap();
+    assert_eq!(outcome, serde_json::json!({"state": "completed"}));
+    assert!(
+        !alive(&pid),
+        "workload {pid} survived retried finalize after inspect failure"
+    );
+}
+
+#[tokio::test]
+async fn exec_2430_operation_timeout_remains_enforced_after_a_cut_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cut"), "1").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    // Stream cuts at 1s, timeout is 2s, workload would exit 0 at 4s.
+    let op = ops
+        .start(&workspace(), spec("k1", "echo $$; sleep 4; exit 0", 2))
+        .await
+        .unwrap();
+    let (status, data) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::TimedOut, "{status:?}");
+    assert_eq!(status.exit_code, Some(None));
+    let pid = String::from_utf8(data).unwrap().trim().to_owned();
+    assert!(
+        !pid.is_empty() && !alive(&pid),
+        "workload {pid} outlived operation timeout after stream cut"
+    );
+}
+
+#[tokio::test]
+async fn exec_2430_a_disappearing_foreign_exec_does_not_block_identification() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("execs")).unwrap();
+    let vanished = format!("{}.vanished", "0".repeat(64));
+    std::fs::write(dir.path().join("execs").join(vanished), "").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let op = ops
+        .start(&workspace(), spec("k1", "echo ok", 60))
+        .await
+        .unwrap();
+    let (status, _) = settled(&ops, &op).await;
+    assert_eq!(status.state, OperationState::Succeeded, "{status:?}");
+    assert_eq!(status.exit_code, Some(Some(0)));
+}
+
+#[tokio::test]
+async fn exec_2430_a_stream_cut_before_the_launch_header_terminates_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("workload.pid");
+    std::fs::write(dir.path().join("cut-before-header"), "").unwrap();
+    std::fs::write(dir.path().join("fail"), "").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let cmd = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+    let op = ops.start(&workspace(), spec("k1", &cmd, 60)).await.unwrap();
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file) {
+            let trimmed = text.trim().to_owned();
+            if !trimmed.is_empty() {
+                break trimmed;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(alive(&pid), "{pid:?}");
+    // Wait for collect/verification to try (and fail) fallback termination.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        ops.status(&op).await.unwrap().state,
+        OperationState::Running,
+        "must not settle terminal when pre-header fallback termination failed"
+    );
+    assert!(alive(&pid));
+    std::fs::remove_file(dir.path().join("fail")).unwrap();
+    let outcome = serde_json::to_value(ops.finalize(&workspace()).await).unwrap();
+    assert_eq!(outcome, serde_json::json!({"state": "completed"}));
+    assert!(
+        !alive(&pid),
+        "workload {pid} survived retried finalize after pre-header stream cut"
+    );
 }
