@@ -11,8 +11,13 @@ provider delegates to it, so the decisions below are made in one place.
   client's stdout and stderr are read from separate pipes, so the legacy
   `execute` path can keep the two channels apart while the observation stream
   carries both as they arrive.
-- Status comes from the client's daemon-reported exit code, never from
-  anything the workload can write.
+- Status comes from the daemon's exec inspect, never from anything the
+  workload can write, and never from the client's exit code alone: the client
+  exits 0 when its stream is cut while the exec still runs (syntropic137#2430).
+  The exec is found by a per-launch tag in its arguments while the wrapper is
+  held alive by its stdin, and settles from `Running: false` and its
+  `ExitCode`. An exec still running after its stream ended is terminated and
+  `failed`; one the daemon cannot vouch for is `failed` too, never `succeeded`.
 - The wrapper records its own pid and start time on the first stdout line
   before `exec`, when no workload exists yet to forge it, then execs the
   workload as leader of a new session. Cancel signals that group TERM then
@@ -42,6 +47,7 @@ import signal
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from secrets import token_hex
 from typing import Any, Literal
 
 from agentic_isolation.config import (
@@ -64,6 +70,15 @@ from agentic_isolation.contract import (
     WorkspaceRef,
 )
 from agentic_isolation.providers.base import CredentialResolver, Workspace
+from agentic_isolation.providers.docker_exec_inspect import (
+    ExecInspectError,
+    ExecState,
+    exec_carries,
+    exec_request,
+    parse_exec_ids,
+    parse_exec_state,
+    parse_http_response,
+)
 from agentic_isolation.providers.operation_spool import (
     OperationFailure,
     OperationSpool,
@@ -75,10 +90,13 @@ from agentic_isolation.providers.operation_spool import (
 # then starts the inner wrapper as a background job, which a non-interactive
 # shell does not make a group leader, so `setsid` execs in place: its pid is
 # the new session's pgid. `wait` returns the workload's status, 128+n for a
-# signal.
+# signal. The background job's stdin is /dev/null, so only this shell reads
+# stdin, and it exits only once stdin closes: that keeps the exec listed in
+# the container's ExecIDs until the provider has identified it (#2430).
 _OUTER = (
     "IFS= read -r argv0; IFS= read -r line; inner=$1; shift; "
-    'setsid sh -c "$inner" "$argv0" "$line" "$@" & wait "$!"'
+    'setsid sh -c "$inner" "$argv0" "$line" "$@" & wait "$!"; '
+    'status=$?; IFS= read -r ack || :; exit "$status"'
 )
 # Runs as session leader. Line one is the trusted pid and start time, then the
 # marker line if one was given, then the workload replaces this shell, so
@@ -212,6 +230,11 @@ _REAP_SECONDS = 5.0
 # stops the container instead, so a silent exec client cannot hold it.
 _LEADER_SECONDS = 30.0
 
+# How long settlement waits for the daemon to report `Running: false` once the
+# exec's stream has ended. The stream can end a moment before the daemon
+# records the exit; an exec still running after this had its stream cut.
+_EXEC_EXIT_SECONDS = 5.0
+
 # How long a terminal operation keeps answering status and observe before its
 # spool is reclaimed. Same-key replay outlives it; see the module docstring.
 RECORD_RETENTION_SECONDS = 3600.0
@@ -271,6 +294,15 @@ class _Operation:
     signal_failure: str | None = None
     collector: asyncio.Task[None] | None = None
     leader_known: asyncio.Event = field(default_factory=asyncio.Event)
+    # The outer wrapper's $0, unique per launch: how the exec is found among
+    # the container's ExecIDs (#2430).
+    tag: str = "aw-operation"
+    # The daemon's id for this exec, once identified.
+    exec_id: str | None = None
+    # Identifies the exec, then closes the client's stdin so the wrapper may exit.
+    identifier: asyncio.Task[None] | None = None
+    # Why the outcome could not be taken from the daemon, `; `-joined.
+    verification_failure: str | None = None
     client_finished: bool = False
     # Loop time after which a settlement still undecided by a `removing`
     # container is provider_unavailable; set when the exec client finishes.
@@ -455,8 +487,9 @@ class DockerOperations:
             key=key,
             channels=(bytearray(), bytearray()) if separate_channels else None,
         )
+        operation.tag = f"aw-operation-{token_hex(8)}"
         process = await self._spawn(
-            *self.client_argv(container, spec, secret_names=tuple(secrets)),
+            *self.client_argv(container, spec, secret_names=tuple(secrets), tag=operation.tag),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -466,17 +499,22 @@ class DockerOperations:
         argv0, line = (
             (marker.argv0, marker.line) if isinstance(marker, LaunchMarker) else ("sh", "")
         )
+        # stdin stays open: the wrapper exits only once `_identify` closes it.
         if process.stdin is not None:
             process.stdin.write(f"{argv0}\n{line}\n".encode())
             await process.stdin.drain()
-            process.stdin.close()
         operation.collector = asyncio.create_task(self._collect(operation, process))
         self._operations[ref.operation_id] = operation
         self._by_key[key] = _Replay(spec=spec, ref=ref, policy=redaction_policy(redact))
         return ref
 
     def client_argv(
-        self, container: str, spec: OperationSpec, *, secret_names: tuple[str, ...]
+        self,
+        container: str,
+        spec: OperationSpec,
+        *,
+        secret_names: tuple[str, ...],
+        tag: str = "aw-operation",
     ) -> list[str]:
         """The `docker exec` argv: environment overlay by value, secrets by name only."""
         workdir = posixpath.normpath(posixpath.join("/workspace", spec.working_directory))
@@ -485,7 +523,7 @@ class DockerOperations:
             argv.extend(["-e", f"{name}={value}"])
         for name in secret_names:
             argv.extend(["-e", name])
-        argv.extend([container, "sh", "-c", _OUTER, "aw-operation", _INNER, *spec.argv])
+        argv.extend([container, "sh", "-c", _OUTER, tag, _INNER, *spec.argv])
         return argv
 
     def channels(self, ref: OperationRef) -> tuple[bytes, bytes]:
@@ -540,6 +578,7 @@ class DockerOperations:
 
     async def _collect(self, operation: _Operation, process: asyncio.subprocess.Process) -> None:
         assert process.stdout is not None and process.stderr is not None  # both PIPE
+        operation.identifier = asyncio.create_task(self._identify(operation, process.stdin))
         # The readers run outside the timeout, so a timed-out operation's
         # pipes keep draining while its group is terminated.
         readers = asyncio.gather(
@@ -584,11 +623,172 @@ class DockerOperations:
                 with contextlib.suppress(asyncio.CancelledError):
                     await readers
             operation.leader_known.set()
+        code = process.returncode
+        if not (operation.timed_out or operation.cancel_requested):
+            code = await self._verified_code(operation, code)
         for channel, stored in operation.spool.finish().items():
             self._keep(operation, stored, channel=channel)
         operation.client_finished = True
         operation.settle_by = asyncio.get_running_loop().time() + _REMOVAL_WAIT_SECONDS
-        await self._settle(operation, process.returncode, wait=True)
+        await self._settle(operation, code, wait=True)
+
+    async def _identify(self, operation: _Operation, stdin: asyncio.StreamWriter | None) -> None:
+        """Find this operation's exec id while the wrapper is held, then release it.
+
+        Runs once the launch header has come, so the exec is running and
+        listed in the container's ExecIDs, and it cannot leave that list until
+        stdin is closed here. A failure is recorded; settlement then cannot
+        verify the outcome and fails closed.
+        """
+        try:
+            await operation.leader_known.wait()
+            if operation.leader is None:
+                self._unverified(operation, "no launch header, so the exec was never identified")
+                return
+            try:
+                async with asyncio.timeout(_CONTROL_SECONDS):
+                    operation.exec_id = await self._find_exec(operation.container, operation.tag)
+            except TimeoutError:
+                self._unverified(operation, f"identifying the exec took over {_CONTROL_SECONDS:g}s")
+                return
+            except OperationFailure as e:
+                self._unverified(operation, f"identifying the exec: {e.error.message}")
+                return
+            if operation.exec_id is None:
+                self._unverified(operation, f"no exec tagged {operation.tag} in the container")
+        finally:
+            if stdin is not None:
+                with contextlib.suppress(Exception):
+                    stdin.close()
+
+    async def _verified_code(self, operation: _Operation, client_code: int | None) -> int | None:
+        """The exit code the daemon reports, or None when it cannot vouch for one.
+
+        The client's own code is kept only when it already says failure, so
+        it never becomes a success the daemon did not confirm. An exec still
+        running after its stream ended is terminated, as a timeout's is.
+        """
+        unconfirmed = None if client_code == 0 else client_code
+        if operation.identifier is not None:
+            await operation.identifier
+        if operation.exec_id is None:
+            return unconfirmed
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _EXEC_EXIT_SECONDS
+        while True:
+            try:
+                state = await self._inspect_exec(operation.exec_id)
+            except OperationFailure as e:
+                self._unverified(operation, f"exec inspect: {e.error.message}")
+                return unconfirmed
+            if not state.running:
+                if state.exit_code is None:
+                    self._unverified(operation, "exec inspect reports no ExitCode")
+                    return unconfirmed
+                if state.exit_code != client_code:
+                    self._unverified(
+                        operation,
+                        f"client exited {client_code}; the daemon reports {state.exit_code}",
+                    )
+                return state.exit_code
+            if loop.time() >= deadline:
+                break
+            await asyncio.sleep(0.1)
+        self._unverified(
+            operation,
+            f"exec still running {_EXEC_EXIT_SECONDS:g}s after its stream ended "
+            f"(client exit {client_code}): the stream was cut; terminating it",
+        )
+        async with operation.stopping:
+            if not operation.cancel_requested:
+                try:
+                    await self._terminate_group(operation, grace_seconds=1.0)
+                except OperationFailure as e:
+                    self._note(operation, e.error.message)
+        return None
+
+    @staticmethod
+    def _unverified(operation: _Operation, failure: str) -> None:
+        """Add to why the outcome could not be taken from the daemon."""
+        if operation.verification_failure is None:
+            operation.verification_failure = failure
+        else:
+            operation.verification_failure = f"{operation.verification_failure}; {failure}"
+
+    async def _find_exec(self, container: str, tag: str) -> str | None:
+        """The id of the running exec whose arguments carry `tag`, if any."""
+        code, out = await self._docker_cmd(
+            "container", "inspect", "-f", "{{json .ExecIDs}}", container
+        )
+        if code != 0:
+            raise _error("provider_unavailable", f"listing execs of {container}: {out.strip()}")
+        try:
+            ids = parse_exec_ids(out)
+        except ExecInspectError as e:
+            raise _error("provider_unavailable", str(e)) from e
+        for exec_id in ids:
+            try:
+                if exec_carries(await self._exec_json(exec_id), tag):
+                    return exec_id
+            except ExecInspectError as e:
+                raise _error("provider_unavailable", str(e)) from e
+        return None
+
+    async def _inspect_exec(self, exec_id: str) -> ExecState:
+        try:
+            return parse_exec_state(await self._exec_json(exec_id))
+        except ExecInspectError as e:
+            raise _error("provider_unavailable", str(e)) from e
+
+    async def _exec_json(self, exec_id: str) -> bytes:
+        """`GET /exec/{id}/json` through `docker system dial-stdio`; non-200 raises.
+
+        stdin stays open until the reply is read: a half-closed connection
+        can be taken for a client that went away.
+        """
+        try:
+            request = exec_request(exec_id)
+        except ExecInspectError as e:
+            raise _error("provider_unavailable", str(e)) from e
+        process = await self._spawn(
+            self._docker,
+            "system",
+            "dial-stdio",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        assert process.stdin is not None and process.stdout is not None
+        assert process.stderr is not None
+        try:
+            async with asyncio.timeout(_CONTROL_SECONDS):
+                process.stdin.write(request)
+                await process.stdin.drain()
+                raw, err = await asyncio.gather(process.stdout.read(), process.stderr.read())
+                process.stdin.close()
+                await process.wait()
+        except TimeoutError:
+            await self._reap(process)
+            raise _error(
+                "provider_unavailable", f"exec inspect did not answer within {_CONTROL_SECONDS:g}s"
+            ) from None
+        except OSError as e:
+            await self._reap(process)
+            raise _error("provider_unavailable", f"docker system dial-stdio: {e}") from e
+        except asyncio.CancelledError:
+            await self._reap(process)
+            raise
+        try:
+            status, body = parse_http_response(raw)
+        except ExecInspectError as e:
+            detail = err.decode(errors="replace").strip()
+            raise _error(
+                "provider_unavailable", f"{e}; dial-stdio exit {process.returncode}: {detail}"
+            ) from e
+        if status != 200:
+            detail = body.decode(errors="replace").strip()[:200]
+            raise _error("provider_unavailable", f"exec inspect: HTTP {status}: {detail}")
+        return body
 
     async def _read_stdout(self, operation: _Operation, stream: asyncio.StreamReader) -> None:
         try:
@@ -718,6 +918,8 @@ class DockerOperations:
             )
         if operation.signal_failure is not None:
             metadata["cancel_signal_failure"] = operation.signal_failure
+        if operation.verification_failure is not None:
+            metadata["exec_verification"] = operation.verification_failure
         if operation.state not in TERMINAL_STATES:
             return OperationStatus(
                 schema="apss.workspace-status/v1",
