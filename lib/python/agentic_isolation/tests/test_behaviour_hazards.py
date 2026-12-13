@@ -91,9 +91,13 @@ GRACE_SECONDS = 2.0
 # FAKE_DOCKER_RUN's token, and `stop` kills exactly those (it never touches
 # anything else). `removing` is sticky, as a daemon stuck removing would be.
 # FAKE_DOCKER_EXEC_DELAY holds `exec` back, so the launch header comes late.
+# Exec inspect (syntropic137#2430) is modelled as in test_docker_operations:
+# an operation's exec is registered in $FAKE_DOCKER_EXECS by its tag, an EXIT
+# trap records its status, and `system dial-stdio` answers `GET /exec/<id>/json`.
 FAKE_DOCKER = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
 state=$(cat "$FAKE_DOCKER_STATE" 2>/dev/null)
+d=$FAKE_DOCKER_EXECS
 case "$1" in
 exec)
     shift
@@ -108,13 +112,43 @@ exec)
     shift
     [ -n "$FAKE_DOCKER_EXEC_DELAY" ] && sleep "$FAKE_DOCKER_EXEC_DELAY"
     [ "$(cat "$FAKE_DOCKER_STATE" 2>/dev/null)" = exited ] && exit 137
+    case "$4" in aw-operation-*)
+        id=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+        printf '%s' "$4" > "$d/$id.tag"
+        script="trap 'echo \$? > $d/$id.exit' EXIT
+$3"
+        shift 3
+        exec sh -c "$script" "$@" ;;
+    esac
     exec "$@" ;;
 container)
     case "$state" in
     gone) echo "Error: No such container: c1" >&2; exit 1 ;;
+    esac
+    if [ "$4" = '{{json .ExecIDs}}' ]; then
+        out=
+        for f in "$d"/*.tag; do
+            [ -e "$f" ] || continue
+            id=${f##*/}; id=${id%.tag}
+            [ -f "$d/$id.exit" ] || out="${out:+$out,}\"$id\""
+        done
+        echo "[$out]"
+        exit 0
+    fi
+    case "$state" in
     removing|exited) echo "$state" ;;
     *) echo running ;;
     esac ;;
+system)
+    IFS= read -r req
+    cr=$(printf '\r')
+    while IFS= read -r h; do [ "$h" = "$cr" ] && break; done
+    id=${req#GET /exec/}; id=${id%%/json*}
+    tag=$(cat "$d/$id.tag")
+    if [ -f "$d/$id.exit" ]; then running=false; code=$(cat "$d/$id.exit")
+    else running=true; code=0; fi
+    body="{\"Running\":$running,\"ExitCode\":$code,\"ProcessConfig\":{\"arguments\":[\"$tag\"]}}"
+    printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n%s' "${#body}" "$body" ;;
 stop)
     for p in /proc/[0-9]*; do
         [ "${p#/proc/}" = "$$" ] && continue
@@ -415,6 +449,8 @@ async def subject(
         monkeypatch.setenv("FAKE_DOCKER_LOG", str(tmp_path / "docker.log"))
         monkeypatch.setenv("FAKE_DOCKER_STATE", str(tmp_path / "state"))
         monkeypatch.setenv("FAKE_DOCKER_RUN", token)
+        (tmp_path / "execs").mkdir()
+        monkeypatch.setenv("FAKE_DOCKER_EXECS", str(tmp_path / "execs"))
         (tmp_path / "repo").mkdir()
         monkeypatch.chdir(tmp_path / "repo")
         provider = WorkspaceDockerProvider()
