@@ -31,6 +31,7 @@ from agentic_isolation.contract import (
     LaunchMarker,
     OperationRef,
     OperationSpec,
+    OperationStatus,
 )
 from agentic_isolation.providers import docker_operations
 from agentic_isolation.providers.base import (
@@ -49,9 +50,25 @@ from agentic_isolation.providers.operation_spool import OperationFailure, Operat
 # `exited` (reported as `.State.Status`), `gone`, or `down` (daemon
 # unreachable). `stop` succeeds and leaves the container `exited`, except in
 # state `stuck`, which reports running. Every argv is appended to $FAKE_DOCKER_LOG.
+#
+# Exec inspect (#2430). An operation's exec (its $0 is an `aw-operation-*`
+# tag) is registered in $FAKE_DOCKER_EXECS as `<id>.tag`; an EXIT trap in the
+# wrapper writes `<id>.exit`, so `Running` is "no exit file yet", exactly the
+# daemon's view. `container inspect -f '{{json .ExecIDs}}'` lists the running
+# ones and `system dial-stdio` answers `GET /exec/<id>/json` like the daemon.
+# Knobs: $FAKE_DOCKER_CUT=<s> cuts the stream after <s> seconds and exits 0
+# while the exec runs on (a proxy idle timeout); $FAKE_DOCKER_INSPECT is
+# `down` (dial-stdio cannot connect), `garbage` (no HTTP), `404`, `nullcode`
+# (ExitCode null), `lag` (Running for 3 inspects after the exit) or `chunked`
+# (chunked transfer encoding); $FAKE_DOCKER_EXITCODE overrides a finished
+# exec's ExitCode; $FAKE_DOCKER_EXECIDS is `none` (null) or `decoy` (a finished
+# foreign exec, Running false and ExitCode 0, listed first).
 FAKE_DOCKER = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
 state=$(cat "$FAKE_DOCKER_STATE" 2>/dev/null)
+d=${FAKE_DOCKER_EXECS:-$(dirname "$FAKE_DOCKER_STATE")/execs}
+[ -d "$d" ] || mkdir -p "$d"
+decoy=0000000000000000000000000000000000000000000000000000000000000000
 case "$1" in
 exec)
     shift
@@ -64,15 +81,85 @@ exec)
         esac
     done
     shift
+    case "$4" in aw-operation-*)
+        id=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+        printf '%s' "$4" > "$d/$id.tag"
+        script="trap 'echo \$? > $d/$id.exit' EXIT
+$3"
+        shift 3
+        if [ -n "$FAKE_DOCKER_CUT" ]; then
+            mkfifo "$d/$id.fifo"
+            exec 3<&0
+            sh -c "$script" "$@" <&3 >"$d/$id.fifo" 2>&1 &
+            cat "$d/$id.fifo" &
+            relay=$!
+            sleep "$FAKE_DOCKER_CUT"
+            kill "$relay"
+            exit 0
+        fi
+        exec sh -c "$script" "$@" ;;
+    esac
     exec "$@" ;;
 container)
     case "$state" in
     gone) echo "Error: No such container: c1" >&2; exit 1 ;;
     down) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
+    esac
+    if [ "$4" = '{{json .ExecIDs}}' ]; then
+        [ "$FAKE_DOCKER_EXECIDS" = none ] && { echo null; exit 0; }
+        out=
+        [ "$FAKE_DOCKER_EXECIDS" = decoy ] && out="\"$decoy\""
+        for f in "$d"/*.tag; do
+            [ -e "$f" ] || continue
+            id=${f##*/}; id=${id%.tag}
+            [ -f "$d/$id.exit" ] && continue
+            out="${out:+$out,}\"$id\""
+        done
+        echo "[$out]"
+        exit 0
+    fi
+    case "$state" in
     removing|exited) echo "$state" ;;
     *) echo running ;;
     esac ;;
 stop) [ "$state" = stuck ] || echo exited > "$FAKE_DOCKER_STATE"; exit 0 ;;
+system)
+    IFS= read -r req
+    cr=$(printf '\r')
+    while IFS= read -r h; do [ "$h" = "$cr" ] && break; done
+    id=${req#GET /exec/}; id=${id%%/json*}
+    case "$FAKE_DOCKER_INSPECT" in
+    down) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
+    garbage) printf 'not http'; exit 0 ;;
+    badjson) printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]'; exit 0 ;;
+    esac
+    if [ "$id" = "$decoy" ]; then
+        tag=aw-operation-decoy; running=false; code=0
+    elif [ -f "$d/$id.tag" ] && [ "$FAKE_DOCKER_INSPECT" != 404 ]; then
+        tag=$(cat "$d/$id.tag")
+        if [ -f "$d/$id.exit" ]; then
+            running=false; code=$(cat "$d/$id.exit")
+            [ -n "$FAKE_DOCKER_EXITCODE" ] && code=$FAKE_DOCKER_EXITCODE
+            [ "$FAKE_DOCKER_INSPECT" = nullcode ] && code=null
+            if [ "$FAKE_DOCKER_INSPECT" = lag ]; then
+                n=$(cat "$d/$id.lag" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$d/$id.lag"
+                [ "$n" -le 3 ] && { running=true; code=0; }
+            fi
+        else
+            running=true; code=0
+        fi
+    else
+        body='{"message":"No such exec instance"}'
+        printf 'HTTP/1.1 404 Not Found\r\nContent-Length: %s\r\n\r\n%s' "${#body}" "$body"
+        exit 0
+    fi
+    body="{\"ID\":\"$id\",\"Running\":$running,\"ExitCode\":$code,\"ProcessConfig\":{\"entrypoint\":\"sh\",\"arguments\":[\"-c\",\"outer\",\"$tag\"]}}"
+    if [ "$FAKE_DOCKER_INSPECT" = chunked ]; then
+        printf 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n'
+        printf '%x\r\n%s\r\n0\r\n\r\n' "${#body}" "$body"
+    else
+        printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n%s' "${#body}" "$body"
+    fi ;;
 esac
 """
 
@@ -89,6 +176,10 @@ def docker_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     fake = tmp_path / "docker"
     fake.write_text(FAKE_DOCKER)
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    (tmp_path / "execs").mkdir()
+    monkeypatch.setenv("FAKE_DOCKER_EXECS", str(tmp_path / "execs"))
+    for knob in ("CUT", "INSPECT", "EXITCODE", "EXECIDS"):
+        monkeypatch.delenv(f"FAKE_DOCKER_{knob}", raising=False)
     monkeypatch.setenv("FAKE_DOCKER_LOG", str(tmp_path / "docker.log"))
     monkeypatch.setenv("FAKE_DOCKER_STATE", str(tmp_path / "state"))
     monkeypatch.chdir(tmp_path)
@@ -1523,3 +1614,165 @@ async def test_cancel_stops_the_container_when_the_launch_header_never_comes(
     assert status.state == "cancelled"  # type: ignore[attr-defined]
     assert status.metadata["cancel_escalation"] == "container_stopped"  # type: ignore[attr-defined]
     assert "launch header" in status.metadata["cancel_signal_failure"]  # type: ignore[attr-defined]
+
+
+# --- syntropic137#2430: settle from the daemon's exec inspect, never from a cut stream ---
+
+
+async def _settled(ops: DockerOperations, ref: OperationRef) -> OperationStatus:
+    status, _ = await asyncio.wait_for(drain_operation(ops, ref), timeout=30)
+    return status
+
+
+async def test_2430_a_cut_stream_with_the_exec_still_running_fails_closed(
+    docker_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bug: the proxy cuts a silent exec's stream, the client exits 0.
+
+    Before the fix this settled `succeeded` with exit 0 while the workload
+    ran on. Now the daemon says Running, so it is `failed` with no exit code,
+    and the orphaned workload is terminated.
+    """
+    monkeypatch.setattr(docker_operations, "_EXEC_EXIT_SECONDS", 0.5)
+    monkeypatch.setenv("FAKE_DOCKER_CUT", "1")
+    ops = _ops(docker_env)
+    ref = await ops.start(_workspace(), _spec("echo started; exec sleep 30"))
+    operation = ops._operations[ref.operation_id]
+    await operation.leader_known.wait()
+    assert operation.leader is not None
+    leader = int(operation.leader[0])
+    status = await _settled(ops, ref)
+    assert status.state == "failed"
+    assert status.exit_code is None
+    assert "still running" in status.metadata["exec_verification"]
+    assert "client exit 0" in status.metadata["exec_verification"]
+    assert not _alive(leader)
+
+
+async def test_2430_a_cut_stream_reports_the_exit_code_the_daemon_records(
+    docker_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exec ends inside the settle window after its stream was cut: its real code."""
+    monkeypatch.setenv("FAKE_DOCKER_CUT", "1")
+    ops = _ops(docker_env)
+    status = await _settled(ops, await ops.start(_workspace(), _spec("sleep 2; exit 5")))
+    assert status.state == "failed"
+    assert status.exit_code == 5
+    assert "daemon reports 5" in status.metadata["exec_verification"]
+
+
+async def test_2430_success_is_confirmed_by_exec_inspect(docker_env: Path) -> None:
+    ops = _ops(docker_env)
+    ref = await ops.start(_workspace(), _spec("echo ok"))
+    status = await _settled(ops, ref)
+    assert status.state == "succeeded"
+    assert status.exit_code == 0
+    assert "exec_verification" not in status.metadata
+    log = (docker_env / "docker.log").read_text()
+    assert "container inspect -f {{json .ExecIDs}} c1" in log
+    assert "system dial-stdio" in log
+
+
+async def test_2430_the_daemon_exit_code_overrides_the_client(
+    docker_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_DOCKER_EXITCODE", "7")
+    ops = _ops(docker_env)
+    status = await _settled(ops, await ops.start(_workspace(), _spec("true")))
+    assert status.state == "failed"
+    assert status.exit_code == 7
+    assert "client exited 0; the daemon reports 7" in status.metadata["exec_verification"]
+
+
+@pytest.mark.parametrize(
+    ("knob", "value", "why"),
+    [
+        ("INSPECT", "down", "Cannot connect"),
+        ("INSPECT", "garbage", "HTTP"),
+        ("INSPECT", "badjson", "not a JSON object"),
+        ("INSPECT", "404", "HTTP 404"),
+        ("INSPECT", "nullcode", "no ExitCode"),
+        ("EXECIDS", "none", "no exec tagged"),
+    ],
+)
+async def test_2430_an_exit_the_daemon_cannot_vouch_for_never_succeeds(
+    knob: str, value: str, why: str, docker_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(f"FAKE_DOCKER_{knob}", value)
+    ops = _ops(docker_env)
+    status = await _settled(ops, await ops.start(_workspace(), _spec("true")))
+    assert status.state == "failed"
+    assert status.exit_code is None
+    assert why in status.metadata["exec_verification"]
+
+
+async def test_2430_an_unverifiable_failure_keeps_the_clients_code(
+    docker_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_DOCKER_INSPECT", "down")
+    ops = _ops(docker_env)
+    status = await _settled(ops, await ops.start(_workspace(), _spec("exit 3")))
+    assert status.state == "failed"
+    assert status.exit_code == 3
+
+
+async def test_2430_a_daemon_slow_to_record_the_exit_is_waited_for(
+    docker_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_DOCKER_INSPECT", "lag")
+    ops = _ops(docker_env)
+    status = await _settled(ops, await ops.start(_workspace(), _spec("true")))
+    assert status.state == "succeeded"
+    assert status.exit_code == 0
+
+
+async def test_2430_a_chunked_inspect_reply_is_read(
+    docker_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_DOCKER_INSPECT", "chunked")
+    ops = _ops(docker_env)
+    status = await _settled(ops, await ops.start(_workspace(), _spec("exit 4")))
+    assert status.state == "failed"
+    assert status.exit_code == 4
+    assert "exec_verification" not in status.metadata
+
+
+async def test_2430_only_the_exec_carrying_this_operations_tag_is_trusted(
+    docker_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A foreign exec that ended 0, listed first, must not lend its outcome."""
+    monkeypatch.setenv("FAKE_DOCKER_EXECIDS", "decoy")
+    ops = _ops(docker_env)
+    status = await _settled(ops, await ops.start(_workspace(), _spec("exit 7")))
+    assert status.state == "failed"
+    assert status.exit_code == 7
+
+
+async def test_2430_every_launch_carries_its_own_tag(docker_env: Path) -> None:
+    ops = _ops(docker_env)
+    first = ops._operations[(await ops.start(_workspace(), _spec("true"))).operation_id]
+    second = ops._operations[(await ops.start(_workspace(), _spec("true", key="k2"))).operation_id]
+    assert first.tag != second.tag
+    assert first.tag.startswith("aw-operation-") and len(first.tag) == len("aw-operation-") + 16
+    await _settled(ops, first.ref)
+    await _settled(ops, second.ref)
+    log = (docker_env / "docker.log").read_text()
+    assert f" {first.tag} " in log and f" {second.tag} " in log
+
+
+def test_2430_the_wrapper_exits_only_once_its_stdin_closes() -> None:
+    """Holding the exec listed in ExecIDs until it is identified; status preserved."""
+    process = subprocess.Popen(
+        ["sh", "-c", docker_operations._OUTER, "aw-operation-t", docker_operations._INNER]
+        + ["sh", "-c", "exit 7"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    assert process.stdin is not None
+    process.stdin.write(b"sh\n\n")
+    process.stdin.flush()
+    time.sleep(0.5)
+    assert process.poll() is None
+    process.stdin.close()
+    assert process.wait(timeout=5) == 7
