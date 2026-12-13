@@ -1228,9 +1228,7 @@ async fn verified_code(
         return None;
     }
     let Some(id) = op.lock().exec_id.clone() else {
-        if op.lock().leader.is_some() {
-            terminate_unconfirmed(docker, op, false).await;
-        }
+        terminate_unconfirmed(docker, op, false).await;
         return unconfirmed;
     };
     let shown = client.map_or("none".to_owned(), |c| c.to_string());

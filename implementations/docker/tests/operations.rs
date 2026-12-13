@@ -108,6 +108,11 @@ exec)
         script="trap 'echo \$? > {dir}/execs/$id.exit' EXIT
 $3"
         shift 3
+        if [ -e '{dir}/cut-before-header' ]; then
+            exec 3<&0
+            sh -c "$script" "$@" <&3 >/dev/null 2>&1 &
+            exit 0
+        fi
         if [ -e '{dir}/cut' ]; then
             mkfifo "{dir}/execs/$id.fifo"
             exec 3<&0
@@ -2460,4 +2465,40 @@ async fn exec_2430_a_disappearing_foreign_exec_does_not_block_identification() {
     let (status, _) = settled(&ops, &op).await;
     assert_eq!(status.state, OperationState::Succeeded, "{status:?}");
     assert_eq!(status.exit_code, Some(Some(0)));
+}
+
+#[tokio::test]
+async fn exec_2430_a_stream_cut_before_the_launch_header_terminates_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("workload.pid");
+    std::fs::write(dir.path().join("cut-before-header"), "").unwrap();
+    std::fs::write(dir.path().join("fail"), "").unwrap();
+    let ops = ops(dir.path(), 1 << 20, 1 << 16);
+    let cmd = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+    let op = ops.start(&workspace(), spec("k1", &cmd, 60)).await.unwrap();
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file) {
+            let trimmed = text.trim().to_owned();
+            if !trimmed.is_empty() {
+                break trimmed;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(alive(&pid), "{pid:?}");
+    // Wait for collect/verification to try (and fail) fallback termination.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        ops.status(&op).await.unwrap().state,
+        OperationState::Running,
+        "must not settle terminal when pre-header fallback termination failed"
+    );
+    assert!(alive(&pid));
+    std::fs::remove_file(dir.path().join("fail")).unwrap();
+    let outcome = serde_json::to_value(ops.finalize(&workspace()).await).unwrap();
+    assert_eq!(outcome, serde_json::json!({"state": "completed"}));
+    assert!(
+        !alive(&pid),
+        "workload {pid} survived retried finalize after pre-header stream cut"
+    );
 }
