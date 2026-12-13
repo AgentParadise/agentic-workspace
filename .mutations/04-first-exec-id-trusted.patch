@@ -1,13 +1,14 @@
 diff --git a/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py b/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
-index 67c3331..84d8ce7 100644
 --- a/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
 +++ b/lib/python/agentic_isolation/agentic_isolation/providers/docker_operations.py
-@@ -727,7 +727,7 @@ class DockerOperations:
-         except ExecInspectError as e:
+@@ -728,8 +728,8 @@ class DockerOperations:
              raise _error("provider_unavailable", str(e)) from e
          for exec_id in ids:
--            if exec_carries(await self._exec_json(exec_id), tag):
-+            if True:
-                 return exec_id
+             try:
+-                if exec_carries(await self._exec_json(exec_id), tag):
+-                    return exec_id
++                if True:
++                    return exec_id
+             except ExecInspectError as e:
+                 raise _error("provider_unavailable", str(e)) from e
          return None
- 
