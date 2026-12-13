@@ -58,13 +58,19 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, String> {
             usize::from_str_radix(size, 16).map_err(|_| format!("bad chunk size {size:?}"))?;
         let rest = &body[end + 2..];
         if size == 0 {
-            return Ok(out);
+            if rest.starts_with(b"\r\n") || find(rest, b"\r\n\r\n").is_some() {
+                return Ok(out);
+            }
+            return Err("chunked body missing trailer terminator".into());
         }
-        if rest.len() < size + 2 || &rest[size..size + 2] != b"\r\n" {
+        let end_chunk = size
+            .checked_add(2)
+            .ok_or_else(|| format!("chunk size overflow: {size}"))?;
+        if rest.len() < end_chunk || &rest[size..end_chunk] != b"\r\n" {
             return Err("chunked body is truncated".into());
         }
         out.extend_from_slice(&rest[..size]);
-        body = &rest[size + 2..];
+        body = &rest[end_chunk..];
     }
 }
 
@@ -196,7 +202,29 @@ mod tests {
                 .1,
             b"abcde"
         );
-        for bad in ["3\r\nab", "zz\r\nabc\r\n", "3\r\nabcd\r\n0\r\n\r\n", ""] {
+        assert_eq!(
+            parse_http_response(&reply("2\r\nok\r\n0\r\nX-Trailer: 1\r\n\r\n", chunked))
+                .unwrap()
+                .1,
+            b"ok"
+        );
+        // UTF-8 multi-byte sequence ("é" = 0xC3 0xA9) split across two chunks.
+        let mut split_utf8 = format!("HTTP/1.1 200 OK\r\n{chunked}\r\n1\r\n").into_bytes();
+        split_utf8.push(0xc3);
+        split_utf8.extend_from_slice(b"\r\n1\r\n");
+        split_utf8.push(0xa9);
+        split_utf8.extend_from_slice(b"\r\n0\r\n\r\n");
+        assert_eq!(parse_http_response(&split_utf8).unwrap().1, "é".as_bytes());
+        let max_hex = format!("{:x}\r\n", usize::MAX);
+        for bad in [
+            "3\r\nab",
+            "zz\r\nabc\r\n",
+            "3\r\nabcd\r\n0\r\n\r\n",
+            "0\r\n",
+            "0\r\nX-Trailer: 1\r\n",
+            max_hex.as_str(),
+            "",
+        ] {
             assert!(
                 parse_http_response(&reply(bad, chunked)).is_err(),
                 "{bad:?}"

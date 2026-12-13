@@ -292,6 +292,9 @@ struct Progress {
     identified: bool,
     /// Why the outcome could not be taken from the daemon.
     verification: Vec<String>,
+    /// Verification tried to terminate an unconfirmed workload and failed;
+    /// settlement retries termination before marking the operation terminal.
+    needs_cleanup: bool,
 }
 
 struct Operation {
@@ -425,10 +428,10 @@ impl Docker {
         presence(code, &out).map_err(|why| format!("{container}: {why}"))
     }
 
-    /// `GET /exec/{id}/json` through `docker system dial-stdio`; non-200 is an
-    /// error. stdin stays open until the reply is read: a half-closed
-    /// connection can be taken for a client that went away.
-    async fn exec_json(&self, id: &str) -> Result<Vec<u8>, String> {
+    /// `GET /exec/{id}/json` through `docker system dial-stdio`, returning
+    /// `(status, body)`. stdin stays open until the reply is read: a
+    /// half-closed connection can be taken for a client that went away.
+    async fn exec_json_status(&self, id: &str) -> Result<(u16, Vec<u8>), String> {
         let request = exec_request(id)?;
         let exchange = async {
             let mut child = Command::new(self.0.as_path())
@@ -458,10 +461,14 @@ impl Docker {
         let (out, err, code) = tokio::time::timeout(CONTROL, exchange)
             .await
             .map_err(|_| format!("exec inspect did not answer within {}s", CONTROL.as_secs()))??;
-        let (status, body) = parse_http_response(&out).map_err(|e| {
+        parse_http_response(&out).map_err(|e| {
             let detail = String::from_utf8_lossy(&err);
             format!("{e}; dial-stdio exit {code:?}: {}", detail.trim())
-        })?;
+        })
+    }
+
+    async fn exec_json(&self, id: &str) -> Result<Vec<u8>, String> {
+        let (status, body) = self.exec_json_status(id).await?;
         if status != 200 {
             let detail = String::from_utf8_lossy(&body);
             return Err(format!("exec inspect: HTTP {status}: {}", detail.trim()));
@@ -470,6 +477,8 @@ impl Docker {
     }
 
     /// The id of the running exec whose arguments carry `tag`, if any.
+    /// A foreign exec that disappears between listing and inspecting (404) is
+    /// skipped rather than aborting identification of our own exec.
     async fn find_exec(&self, container: &str, tag: &str) -> Result<Option<String>, String> {
         let (code, out) = self
             .run(&["container", "inspect", "-f", "{{json .ExecIDs}}", container])
@@ -478,7 +487,15 @@ impl Docker {
             return Err(format!("listing execs of {container}: {}", out.trim()));
         }
         for id in parse_exec_ids(&out)? {
-            if exec_carries(&self.exec_json(&id).await?, tag) {
+            let (status, body) = self.exec_json_status(&id).await?;
+            if status == 404 {
+                continue;
+            }
+            if status != 200 {
+                let detail = String::from_utf8_lossy(&body);
+                return Err(format!("exec inspect: HTTP {status}: {}", detail.trim()));
+            }
+            if exec_carries(&body, tag) {
                 return Ok(Some(id));
             }
         }
@@ -506,6 +523,34 @@ impl Docker {
         let Ok(presence) = presence else { return };
         if presence == Presence::Removing {
             return;
+        }
+        if presence != Presence::Gone {
+            let retry_cleanup = {
+                let mut p = op.lock();
+                if p.needs_cleanup && !p.state.is_terminal() && !p.terminating {
+                    p.terminating = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if retry_cleanup {
+                match self.terminate(op, TIMEOUT_GRACE).await {
+                    Ok(()) => op.update(|p| {
+                        p.terminating = false;
+                        p.needs_cleanup = false;
+                    }),
+                    Err(e) => {
+                        op.update(|p| {
+                            p.terminating = false;
+                            p.failures.push(e.message.to_string());
+                        });
+                        return;
+                    }
+                }
+            } else if op.lock().needs_cleanup {
+                return;
+            }
         }
         op.update(|p| {
             if p.state.is_terminal() {
@@ -568,6 +613,7 @@ impl Docker {
             let finished = {
                 let mut p = op.lock();
                 p.cancel_confirmed = true;
+                p.needs_cleanup = false;
                 p.client_finished
             };
             op.changed.notify_waiters();
@@ -1004,6 +1050,7 @@ impl DockerOperations {
                 exec_id: None,
                 identified: false,
                 verification: Vec::new(),
+                needs_cleanup: false,
             }),
             changed: Notify::new(),
             spec,
@@ -1027,7 +1074,8 @@ async fn collect(docker: Docker, op: Arc<Operation>, mut child: tokio::process::
         async move { read_output(&op, stdout, stderr).await }
     });
     let timeout = Duration::from_secs(op.spec.timeout_seconds.get());
-    let code = match tokio::time::timeout(timeout, child.wait()).await {
+    let op_deadline = tokio::time::Instant::now() + timeout;
+    let code = match tokio::time::timeout_at(op_deadline, child.wait()).await {
         Ok(status) => status.ok().and_then(|s| s.code()),
         Err(_) => {
             let first = {
@@ -1080,7 +1128,7 @@ async fn collect(docker: Docker, op: Arc<Operation>, mut child: tokio::process::
     op.update(|p| p.leader_known = true);
     let requested = op.lock().requested;
     let code = match requested {
-        None => verified_code(&docker, &op, code).await,
+        None => verified_code(&docker, &op, code, op_deadline).await,
         Some(_) => code,
     };
     op.update(|p| {
@@ -1118,62 +1166,132 @@ async fn identify(docker: Docker, op: Arc<Operation>, stdin: tokio::process::Chi
     });
 }
 
-/// The exit code the daemon reports, or None when it cannot vouch for one.
-/// The client's code is kept only when it already says failure; an exec
-/// still running after its stream ended is terminated, as a timeout's is.
-async fn verified_code(docker: &Docker, op: &Operation, client: Option<i32>) -> Option<i32> {
-    let unconfirmed = client.filter(|code| *code != 0);
-    let note = |why: String| op.update(|p| p.verification.push(why));
-    while !op.wait_for(CONTROL, |p| p.identified).await {}
-    let Some(id) = op.lock().exec_id.clone() else {
-        return unconfirmed;
-    };
-    let shown = client.map_or("none".to_owned(), |c| c.to_string());
-    let deadline = tokio::time::Instant::now() + EXEC_EXIT;
-    loop {
-        match docker.inspect_exec(&id).await {
-            Err(why) => {
-                note(format!("exec inspect: {why}"));
-                return unconfirmed;
-            }
-            Ok(ExecState {
-                running: false,
-                exit_code: None,
-            }) => {
-                note("exec inspect reports no ExitCode".to_owned());
-                return unconfirmed;
-            }
-            Ok(ExecState {
-                running: false,
-                exit_code: Some(code),
-            }) => {
-                if client.map(i64::from) != Some(code) {
-                    note(format!("client exited {shown}; the daemon reports {code}"));
-                }
-                return i32::try_from(code).ok();
-            }
-            Ok(_) if tokio::time::Instant::now() >= deadline => break,
-            Ok(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
-    }
-    note(format!(
-        "exec still running {}s after its stream ended (client exit {shown}): \
-         the stream was cut; terminating it",
-        EXEC_EXIT.as_secs()
-    ));
+/// Terminate a workload that verification could not confirm ended. If
+/// termination itself fails, mark `needs_cleanup` so settlement stays open and
+/// a later `cancel` / `finalize` / `status` retries cleanup instead of leaking
+/// a live workload behind a terminal `Failed` state.
+async fn terminate_unconfirmed(docker: &Docker, op: &Operation, on_timeout: bool) {
     let first = {
         let mut p = op.lock();
-        p.requested.is_none() && !std::mem::replace(&mut p.terminating, true)
+        if on_timeout {
+            p.requested.get_or_insert(OperationState::TimedOut);
+            !std::mem::replace(&mut p.terminating, true)
+        } else {
+            p.requested.is_none() && !std::mem::replace(&mut p.terminating, true)
+        }
     };
     if first {
         let result = docker.terminate(op, TIMEOUT_GRACE).await;
         op.update(|p| {
             p.terminating = false;
             if let Err(e) = result {
+                p.needs_cleanup = true;
                 p.failures.push(e.message.to_string());
+            } else {
+                p.needs_cleanup = false;
             }
         });
     }
+}
+
+/// The exit code the daemon reports, or None when it cannot vouch for one.
+/// The client's code is kept only when it already says failure; an exec that
+/// cannot be confirmed exited (missing id, inspect error, timeout, or still
+/// running after its stream ended) is terminated so no workload leaks behind a
+/// terminal failure.
+async fn verified_code(
+    docker: &Docker,
+    op: &Operation,
+    client: Option<i32>,
+    op_deadline: tokio::time::Instant,
+) -> Option<i32> {
+    let unconfirmed = client.filter(|code| *code != 0);
+    let note = |why: String| op.update(|p| p.verification.push(why));
+    loop {
+        if op.lock().requested.is_some() {
+            return None;
+        }
+        if op.lock().identified {
+            break;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= op_deadline {
+            note("operation timed out while waiting for exec identification".to_owned());
+            terminate_unconfirmed(docker, op, true).await;
+            return None;
+        }
+        let wait = (op_deadline - now).min(CONTROL);
+        op.wait_for(wait, |p| p.identified || p.requested.is_some())
+            .await;
+    }
+    if op.lock().requested.is_some() {
+        return None;
+    }
+    let Some(id) = op.lock().exec_id.clone() else {
+        if op.lock().leader.is_some() {
+            terminate_unconfirmed(docker, op, false).await;
+        }
+        return unconfirmed;
+    };
+    let shown = client.map_or("none".to_owned(), |c| c.to_string());
+    let verify_deadline = (tokio::time::Instant::now() + EXEC_EXIT).min(op_deadline);
+    loop {
+        if op.lock().requested.is_some() {
+            return None;
+        }
+        if tokio::time::Instant::now() >= verify_deadline {
+            break;
+        }
+        let inspected = tokio::time::timeout_at(verify_deadline, docker.inspect_exec(&id)).await;
+        match inspected {
+            Err(_) => break,
+            Ok(Err(why)) => {
+                note(format!("exec inspect: {why}"));
+                terminate_unconfirmed(docker, op, false).await;
+                return unconfirmed;
+            }
+            Ok(Ok(ExecState {
+                running: false,
+                exit_code: None,
+            })) => {
+                note("exec inspect reports no ExitCode".to_owned());
+                return unconfirmed;
+            }
+            Ok(Ok(ExecState {
+                running: false,
+                exit_code: Some(code),
+            })) => {
+                if client.map(i64::from) != Some(code) {
+                    note(format!("client exited {shown}; the daemon reports {code}"));
+                }
+                return i32::try_from(code).ok();
+            }
+            Ok(Ok(_)) => {
+                let now = tokio::time::Instant::now();
+                if now >= verify_deadline {
+                    break;
+                }
+                let pause = Duration::from_millis(100).min(verify_deadline - now);
+                op.wait_for(pause, |p| p.requested.is_some()).await;
+            }
+        }
+    }
+    if op.lock().requested.is_some() {
+        return None;
+    }
+    let timed_out = tokio::time::Instant::now() >= op_deadline;
+    if timed_out {
+        note(format!(
+            "operation timed out before exec exited (client exit {shown}): terminating it"
+        ));
+    } else {
+        note(format!(
+            "exec still running {}s after its stream ended (client exit {shown}): \
+             the stream was cut; terminating it",
+            EXEC_EXIT.as_secs()
+        ));
+    }
+    terminate_unconfirmed(docker, op, timed_out).await;
     None
 }
 
@@ -1520,6 +1638,7 @@ mod tests {
                 exec_id: None,
                 identified: false,
                 verification: Vec::new(),
+                needs_cleanup: false,
             }),
             changed: Notify::new(),
             redaction: Redaction::default(),
