@@ -66,7 +66,8 @@ from agentic_isolation.providers.operation_spool import OperationFailure, Operat
 FAKE_DOCKER = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
 state=$(cat "$FAKE_DOCKER_STATE" 2>/dev/null)
-d=$FAKE_DOCKER_EXECS
+d=${FAKE_DOCKER_EXECS:-$(dirname "$FAKE_DOCKER_STATE")/execs}
+[ -d "$d" ] || mkdir -p "$d"
 decoy=0000000000000000000000000000000000000000000000000000000000000000
 case "$1" in
 exec)
