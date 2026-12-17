@@ -27,6 +27,7 @@ Run: REQUIRE_E2B_LIVE=1 uv run --locked --all-extras pytest -rA -k e2b \
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import json
 import os
@@ -398,6 +399,62 @@ async def test_live_cancel_stops_the_whole_group_in_the_sandbox(template: str) -
         assert alive.stdout.strip() == ""
     finally:
         await provider.destroy(workspace)
+
+
+async def test_retried_operation_runs_once_and_drains_across_pages(
+    live: tuple[E2BWorkspaceProvider, Workspace],
+) -> None:
+    from agentic_isolation.contract import OperationSpec
+    from agentic_isolation.providers.operation_spool import OperationFailure
+
+    provider, workspace = live
+    command = (
+        "with open('/workspace/launches', 'a') as f: f.write('started\\n')\n"
+        "for i in range(1000): print(i)"
+    )
+    spec = OperationSpec.model_validate(
+        {
+            "execution_id": "e2b-live-retry",
+            "operation_key": uuid.uuid4().hex,
+            "argv": ("python3", "-c", command),
+            "working_directory": ".",
+            "environment": {},
+            "credential_bindings": (),
+            "timeout_seconds": 60,
+            "metadata": {},
+        }
+    )
+    async with asyncio.timeout(60):
+        original, retried = await asyncio.gather(
+            provider.start(workspace, spec), provider.start(workspace, spec)
+        )
+        assert original == retried
+        with pytest.raises(OperationFailure) as caught:
+            await provider.start(workspace, spec.model_copy(update={"argv": ("true",)}))
+        assert caught.value.error.kind == "conflict"
+
+        page_limit = 1024
+        cursor = None
+        chunks = []
+        while True:
+            page = await provider.observe(
+                original, cursor=cursor, max_bytes=page_limit, wait_seconds=1
+            )
+            assert len(page.model_dump_json().encode()) <= page_limit
+            if cursor is not None:
+                assert page.cursor == cursor
+            if page.data_b64:
+                chunks.append(base64.b64decode(page.data_b64))
+                assert page.next_cursor != page.cursor
+            cursor = page.next_cursor
+            if page.complete:
+                assert page.state == "succeeded"
+                break
+
+    assert len(chunks) > 1
+    assert b"".join(chunks) == "".join(f"{i}\n" for i in range(1000)).encode()
+    counter = await provider.execute(workspace, "cat /workspace/launches")
+    assert counter.success and counter.stdout.splitlines() == ["started"]
 
 
 async def test_a_fresh_provider_reattaches_cancels_and_pause_resume_keeps_the_sandbox(

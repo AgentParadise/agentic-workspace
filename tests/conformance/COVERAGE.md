@@ -9,28 +9,59 @@ Local and Docker are the Rust implementations. Python Docker is
 `agentic_isolation.providers.local.WorkspaceLocalProvider`; PENDING there means
 no Python test claims the row yet.
 
-| EXP-V1-0006 area | MUST ids | Level | Local | Docker | Python Docker | Python Local |
-|---|---|---|---:|---:|---:|---:|
-| Strict manifest round trip | W-2-a | MUST | PASS | PASS | N/A | PENDING |
-| Explicit security profile | W-3.2-d | MUST | PASS | PASS | PENDING | PENDING |
-| Production rejects Local | W-3.2-e, W-6.2-a..d | MUST | PASS | N/A | N/A | PARTIAL |
-| Provision and working directory | W-3.2-a, W-5-b1 | MUST | PASS | PASS | PENDING | PENDING |
-| File hydration and traversal rejection | W-3.2-b, W-3.3-c, W-3.3-d, W-5-b2 | MUST | PARTIAL | PARTIAL | PENDING | PENDING |
-| Process execution and timeout | W-3.8-b, W-5-b3 | MUST | PASS | PASS | PARTIAL | PENDING |
-| Artifact boundary and collection | W-3.8-a, W-5-b7 | MUST | PASS | PASS | PENDING | PENDING |
-| Idempotent teardown | W-4-b, W-5-b8 | MUST | PASS | PASS | PASS | PENDING |
-| Repository hydration | W-3.3-a, W-3.3-b | MUST | PENDING | PENDING | PENDING | PENDING |
-| Skill digest verification | W-3.5-a, W-3.5-b, W-3.5-c | MUST | PENDING | PENDING | PENDING | PENDING |
-| Tool-policy enforcement or refusal | W-3.6-a, W-3.6-b | MUST | PENDING | PENDING | PENDING | PENDING |
-| APS-V1-0004 transcript envelope | W-3.7-a, W-3.7-b | MUST | PENDING | PENDING | PENDING | PENDING |
-| Filesystem, process, network isolation | W-3.2-f, W-6.3-a | MUST for isolated | N/A | PASS | PENDING | PENDING |
-| Credential and resource enforcement | W-3.8-c, W-3.8-d, W-6.3-a | MUST for isolated | N/A | PARTIAL | PARTIAL | PENDING |
-| Operation start, idempotency and conflict | W-5-b3 | MUST | PENDING | PASS | PASS | PASS |
-| Operation status from a trusted channel | W-5-b5 | MUST | PENDING | PASS | PASS | PASS |
-| Operation observation pages, gaps and cursors | W-5-b6 | MUST | PENDING | PASS | PASS | PASS |
-| Operation cancellation of the process tree | W-5-b4, W-4-a | MUST | PENDING | PARTIAL | PARTIAL | PARTIAL |
+| EXP-V1-0006 area | MUST ids | Level | Local | Docker | Python Docker | Python Local | Python E2B |
+|---|---|---|---:|---:|---:|---:|---:|
+| Strict manifest round trip | W-2-a | MUST | PASS | PASS | N/A | PENDING | PENDING |
+| Explicit security profile | W-3.2-d | MUST | PASS | PASS | PENDING | PENDING | PENDING |
+| Production rejects Local | W-3.2-e, W-6.2-a..d | MUST | PASS | N/A | N/A | PARTIAL | N/A |
+| Provision and working directory | W-3.2-a, W-5-b1 | MUST | PASS | PASS | PENDING | PENDING | PARTIAL |
+| File hydration and traversal rejection | W-3.2-b, W-3.3-c, W-3.3-d, W-5-b2 | MUST | PARTIAL | PARTIAL | PENDING | PENDING | PENDING |
+| Process execution and timeout | W-3.8-b, W-5-b3 | MUST | PASS | PASS | PARTIAL | PENDING | PARTIAL |
+| Artifact boundary and collection | W-3.8-a, W-5-b7 | MUST | PASS | PASS | PENDING | PENDING | PARTIAL |
+| Idempotent teardown | W-4-b, W-5-b8 | MUST | PASS | PASS | PASS | PENDING | PARTIAL |
+| Repository hydration | W-3.3-a, W-3.3-b | MUST | PENDING | PENDING | PENDING | PENDING | PENDING |
+| Skill digest verification | W-3.5-a, W-3.5-b, W-3.5-c | MUST | PENDING | PENDING | PENDING | PENDING | PENDING |
+| Tool-policy enforcement or refusal | W-3.6-a, W-3.6-b | MUST | PENDING | PENDING | PENDING | PENDING | PENDING |
+| APS-V1-0004 transcript envelope | W-3.7-a, W-3.7-b | MUST | PENDING | PENDING | PENDING | PENDING | PENDING |
+| Filesystem, process, network isolation | W-3.2-f, W-6.3-a | MUST for isolated | N/A | PASS | PENDING | PENDING | PENDING |
+| Credential and resource enforcement | W-3.8-c, W-3.8-d, W-6.3-a | MUST for isolated | N/A | PARTIAL | PARTIAL | PENDING | PARTIAL |
+| Operation start, idempotency and conflict | W-5-b3 | MUST | PENDING | PASS | PASS | PASS | PARTIAL |
+| Operation status from a trusted channel | W-5-b5 | MUST | PENDING | PASS | PASS | PASS | PARTIAL |
+| Operation observation pages, gaps and cursors | W-5-b6 | MUST | PENDING | PASS | PASS | PASS | PARTIAL |
+| Operation cancellation of the process tree | W-5-b4, W-4-a | MUST | PENDING | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
 
 No implementation claims full conformance while a MUST row is pending.
+
+## Python E2B live evidence
+
+The E2B column covers the Python provider. PENDING means this column cites no live assertion for the requirement.
+PARTIAL identifies the assertion and the remaining scope.
+The [public-template run at `ebb2128`](https://github.com/AgentParadise/agentic-workspace/pull/87#issuecomment-6245705733)
+passed 20 tests and reported the private-image test as NOT RUN. Test names below
+refer to `lib/python/agentic_isolation/tests/integration/`.
+
+On revision `549a8d9`, seven of nine selected cases passed on self-hosted E2B
+with SDK 2.52.0 and the Claude image pinned in `claude-cli.release-pin`.
+Both binary transfer cases failed at the listing step on that deployment. The
+sandbox command exited before the provider could write its empty stdin. The
+results below distinguish this run from the earlier public-template report.
+
+| Row | What was checked on real E2B | Remaining scope |
+|---|---|---|
+| Provision and working directory | `test_e2b_live.py::test_q5_workspace_and_spool_are_writable_by_the_command_user` provisions a workspace and checks writes to its roots. | Validation and resolution of the manifest working directory relative to the workspace root. |
+| Process execution and timeout | `test_remote_capabilities_conformance.py::test_stream_merges_stdout_and_stderr_in_write_order` and `::test_stream_timeout_stops_the_sandbox_process` check actual output and termination. | Exactly-once primary harness execution and manifest timeout validation. |
+| Artifact boundary and collection | `test_remote_capabilities_conformance.py::test_read_files_round_trips_binary` passed on the historical template. The historical suite expected both names of a hard link to be returned. On `549a8d9`, binary reads failed for both `/workspace` and `/spool` before any bytes were collected. | Current hard-link refusal behavior and end-to-end manifest collection (the collection contract changed in [#101](https://github.com/AgentParadise/agentic-workspace/pull/101)). |
+| Idempotent teardown | `test_e2b_live.py::test_a_killed_sandbox_is_gone_by_id_within_the_removal_bound` verifies disappearance by ID. `::test_negative_control_noop_kill_leaves_a_sandbox_and_fails_cleanup` detects an ineffective kill. | Repeating the full finalize/destroy lifecycle and preserving its primary failure. |
+| Credential and resource enforcement | `test_e2b_live.py::test_live_operation_scrubs_a_binding_and_reports_the_real_exit_code` checks that the step receives a dummy binding and its value is redacted from observed output. | Enforcement or refusal of requested CPU, memory and disk limits. |
+| Operation start, idempotency and conflict | `test_e2b_live.py::test_retried_operation_runs_once_and_drains_across_pages` starts the same specification concurrently, checks that the refs match and the workload records exactly one launch, and checks that reusing the key with different arguments raises a typed conflict. | Prompt return while a long-running operation continues and rejection of an unknown reference. |
+| Operation observation pages, gaps and cursors | The same test reads multiple bounded pages using the returned cursors, verifies exact output from the first byte to the last, and checks the terminal state. | Retention gaps and cursors from another operation generation. |
+| Operation status from a trusted channel | `test_e2b_live.py::test_live_operation_scrubs_a_binding_and_reports_the_real_exit_code` reads exit code 7 even though the workload wrote a file claiming 0. `test_e2b_live.py::test_a_fresh_provider_reattaches_cancels_and_pause_resume_keeps_the_sandbox` verifies running and cancelled state through a fresh provider. | Lost workspaces, unavailable providers and the remaining terminal outcomes. |
+| Operation cancellation of the process tree | `test_e2b_live.py::test_live_cancel_stops_the_whole_group_in_the_sandbox` verifies that the three recorded processes are gone after cancellation. | Finalization and destruction following a cancelled primary request. |
+
+The public-template run predates the `SupportsOperations` implementation.
+The later live tests exercise start retries, observation, status and cancellation.
+Manifest round-tripping is separate from the image's
+version manifest discussed in [DISC-008](DISCREPANCIES.md#disc-008-e2b-image-version-manifest).
 
 ## Rust evidence
 
