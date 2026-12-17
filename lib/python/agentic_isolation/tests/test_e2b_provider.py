@@ -288,7 +288,7 @@ async def test_read_files_matches_patterns_and_returns_exact_bytes(tmp_path: Pat
 
     assert got == ReadFilesResult(files=(("a/one.jsonl", blob),), refused=())
     assert len(client.started) == 3  # create's root check, the listing, the read
-    assert client.stdins[-1] == b"a/one.jsonl\0"
+    assert client.stdins[-2:] == [None, b"a/one.jsonl\0"]
 
 
 async def test_read_files_times_out_on_a_file_swapped_for_a_fifo_after_its_check(

@@ -438,7 +438,7 @@ class E2BWorkspaceProvider:
         listing = await self._sandbox_bytes(
             workspace,
             listing_script(base_path, limits, base64=True, patterns=patterns),
-            b"",
+            None,  # The listing can exit immediately; it has no stdin to send or close.
             listing_cap(limits),
             limits.timeout_seconds,
         )
@@ -455,7 +455,7 @@ class E2BWorkspaceProvider:
         return collect(read, plan, limits, base_path)
 
     async def _sandbox_bytes(
-        self, workspace: Workspace, script: str, stdin: bytes, cap: int, timeout: float
+        self, workspace: Workspace, script: str, stdin: bytes | None, cap: int, timeout: float
     ) -> bytes:
         """The decoded output of `script`, failing past `cap` bytes or `timeout` seconds.
 
