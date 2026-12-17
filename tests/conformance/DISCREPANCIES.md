@@ -60,7 +60,9 @@ The initial provider investigation reported root-owned `/workspace` and
 `/spool`; ownership is a property of the template. The pinned workspace image
 expects commands as `agent`, whereas E2B's default command user is `user`.
 The provider selects the run user for commands and file transfers, and checks
-both directories are writable at creation. The live writability test does not
+both directories are writable at creation. In a fresh sandbox from the
+`claude-cli.release-pin` image at `549a8d9`, both directories were owned by
+`agent:agent` with mode 0755, and the default E2B command user was `user`. The live writability test does not
 establish that every template uses the same UID, owner or mount type.
 See [the original coverage request](https://github.com/AgentParadise/agentic-workspace/issues/88)
 and [the measured default UID](https://github.com/AgentParadise/agentic-workspace/issues/94).
@@ -68,7 +70,9 @@ and [the measured default UID](https://github.com/AgentParadise/agentic-workspac
 ## DISC-008: E2B image version manifest
 
 The published Claude image tested in October lacked `/opt/agentic/version.json`.
-The inspection covered the image layers and a running sandbox. The all-zero
+The inspection covered the image layers and a running sandbox. A second
+inspection using the integration suite’s pinned image at `549a8d9` also
+found no file at that path. The all-zero
 placeholder used in that experiment does not verify a manifest hash.
 The private-registry build and manifest test therefore has no passing result
 in that report. This concerns the contents of that image; the workspace launch
