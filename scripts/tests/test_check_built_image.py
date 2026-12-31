@@ -485,7 +485,9 @@ def test_every_step_container_gets_both_profiles_no_network_and_the_image_id(hos
     steps = [line for name, line in commands if name == "docker" and "--entrypoint bash" in line]
     assert len(steps) == len(check.PINNED_SUITES) + 4  # .git file, help, two recordings
     for line in steps:
-        check.require_policy(line.split(" --entrypoint ")[0].split())
+        # The log is one line per command, and the path of the checkout may hold spaces.
+        words = line.split(" --entrypoint ")[0].replace(str(check.SECCOMP), "SECCOMP").split()
+        check.require_policy([w.replace("SECCOMP", str(check.SECCOMP)) for w in words])
         assert "--network none" in line
         assert f"--entrypoint bash {OMNI} -c" in line
     # After the lookup nothing uses a reference that could move.
