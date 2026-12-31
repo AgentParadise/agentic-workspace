@@ -47,6 +47,15 @@ def test_codex_config_routes_one_https_provider_and_carries_no_secret() -> None:
     }
 
 
+def test_codex_config_turns_model_discovery_off() -> None:
+    """Codex 0.179.0 source: `supports_gateway_catalog` in
+    `codex-rs/model-provider/src/models_endpoint.rs` would otherwise send the
+    capability to `GET /models` of an https provider as well."""
+    (config_file,) = CodexApiKeyPresenter().present(WIRE, "https://broker.test").files
+    config = tomllib.loads(config_file.content.get_secret_value())
+    assert config["features"] == {"api_key_model_discovery": False}
+
+
 @pytest.mark.parametrize("presenter", [ClaudeApiKeyPresenter(), CodexApiKeyPresenter()])
 def test_wire_form_is_the_capability_the_broker_hashes(
     presenter: ClaudeApiKeyPresenter | CodexApiKeyPresenter,

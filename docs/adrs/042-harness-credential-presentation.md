@@ -75,6 +75,14 @@ accepted in `-p` mode.
    named variable and nothing else. With `requires_openai_auth`, Codex's login
    machinery is in play, so a ChatGPT `auth.json` in `$CODEX_HOME` could be
    sent instead of the capability.
+   Added 2026-12-31 from the Codex 0.179.0 source, not measured: the file also
+   sets `features.api_key_model_discovery = false`. 0.179.0 turns that feature on
+   and then sends the capability to `GET <base_url>/openai/v1/models` too when
+   the base URL is `https`. The setting stops that catalogue request and nothing
+   else. By their source, 0.160.1 and 0.179.0 both repeat a failed model request
+   (by default 4 request and 5 stream retries) and follow a redirect on the same
+   origin with the `authorization` header. One request per turn is what was
+   measured against an upstream that answers at once, not a guarantee.
 4. **The presentation type** is `agentic_isolation.harnesses.credentials`:
    frozen `PresentedCredentials(env: Mapping[str, SecretStr],
    files: tuple[PresentedFile, ...])`, where `PresentedFile.path` is relative
@@ -130,6 +138,13 @@ cd lib/python/agentic_isolation
 uv run --extra dev pytest tests/integration/test_harness_credential_presentation.py -v
 ```
 
+That runs the released image. For an image that is not released yet,
+`tests/integration/test_candidate_credential_presentation.py` runs the same checks
+with the image and the expected versions taken from the environment, and once
+more for Codex against an `https` upstream, the only place where a catalogue
+request would show. Neither test covers an upstream that answers with a
+redirect, an error or a cut stream.
+
 Mutations checked while writing it (with the pinned CLIs run outside Docker):
 setting `supports_websockets = true` fails the Codex class on request count;
 adding an `ANTHROPIC_AUTH_TOKEN` to the presentation fails Claude (a second
@@ -140,6 +155,10 @@ credential header) and Codex (a stray credential env var).
 - The broker routes `/anthropic/*` and `/openai/*`, as plan D4 states. For
   Claude it strips nothing it did not expect: only `x-api-key` arrives. For
   Codex only `authorization` arrives.
+- **Repeats, paths and redirects are the broker's to decide.** A capability has
+  to stay valid for repeated requests until it expires, or a retry fails. The
+  presentation does not limit which paths under the base URL the capability is
+  sent to, and does not stop the CLI from following a redirect.
 - **Codex config ownership.** The Codex presentation writes
   `$HOME/.codex/config.toml`. Workspaces that already write that file (hook
   installation) must merge it rather than overwrite it, and a workspace that

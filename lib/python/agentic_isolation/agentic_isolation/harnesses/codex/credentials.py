@@ -13,6 +13,15 @@ Measured against Codex 0.160.1:
   `authorization: Bearer <wire>`. `env_key` reads only that variable, so a
   ChatGPT `auth.json` in `$CODEX_HOME` can never be sent instead.
 
+Read from the 0.179.0 source, not measured: a custom provider with an `https`
+base URL also gets a `GET <base_url>/openai/v1/models` that carries the same
+`authorization` header, unless `api_key_model_discovery` is off (Codex turned it
+on by default; 0.160.1 knows the key and has it off). The config turns it off, so
+Codex does not ask the provider for its model catalogue. That is all it does.
+Both versions still repeat a failed model request (by default 4 request and 5
+stream retries) and follow a redirect on the same origin with the header, so the
+receiver must accept a repeated capability and decide on paths and redirects.
+
 The wire form is the capability itself. The config file carries no secret.
 """
 
@@ -46,6 +55,9 @@ class CodexApiKeyPresenter:
         config = "\n".join(
             [
                 f'model_provider = "{PROVIDER_ID}"',
+                "",
+                "[features]",
+                "api_key_model_discovery = false",
                 "",
                 f"[model_providers.{PROVIDER_ID}]",
                 f'name = "{PROVIDER_ID}"',

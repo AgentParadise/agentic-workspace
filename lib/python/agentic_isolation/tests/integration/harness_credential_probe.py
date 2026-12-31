@@ -8,6 +8,7 @@ upstream at once:
 
 1. writes the presented files under a fresh $HOME,
 2. serves a fake Anthropic Messages / OpenAI Responses upstream on loopback,
+   over HTTPS when the spec carries a certificate,
 3. runs the pinned CLI with the image env plus the presented env,
 4. prints one JSON report: every request the upstream saw (method, path,
    headers, body), the CLI's exit and the full child env.
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -101,7 +103,20 @@ def _openai_reply() -> tuple[str, bytes]:
     )
 
 
-def _serve(port: int, seen: list[dict[str, object]]) -> ThreadingHTTPServer:
+def _tls(material: dict[str, str], work: Path) -> tuple[ssl.SSLContext, Path]:
+    """The server context and the certificate file a client has to trust."""
+    cert, key = work / "upstream.pem", work / "upstream.key"
+    cert.write_text(material["cert"])
+    key.write_text(material["key"])
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    key.unlink()
+    return context, cert
+
+
+def _serve(
+    port: int, seen: list[dict[str, object]], tls: ssl.SSLContext | None
+) -> ThreadingHTTPServer:
     class Upstream(BaseHTTPRequestHandler):
         def log_message(self, *_args: object) -> None:
             pass
@@ -142,6 +157,8 @@ def _serve(port: int, seen: list[dict[str, object]]) -> ThreadingHTTPServer:
                 self._reply(404, "application/json", b"{}")
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Upstream)
+    if tls is not None:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -158,15 +175,19 @@ def main() -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(presented["content"])
         target.chmod(int(presented["mode"], 8))
+    tls, ca = _tls(spec["tls"], work) if spec.get("tls") else (None, "")
     env = {
         **os.environ,
-        **{k: v.replace("{HOME}", str(home)) for k, v in spec["workspace_env"].items()},
+        **{
+            k: v.replace("{HOME}", str(home)).replace("{CA}", str(ca))
+            for k, v in spec["workspace_env"].items()
+        },
         "HOME": str(home),
         "TMPDIR": str(child_tmp),
         **spec["env"],
     }
     seen: list[dict[str, object]] = []
-    server = _serve(spec["port"], seen)
+    server = _serve(spec["port"], seen, tls)
     try:
         run = subprocess.run(
             spec["argv"],

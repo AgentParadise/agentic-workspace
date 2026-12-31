@@ -61,6 +61,18 @@ def test_syntropic137_prefix_does_not_hide_the_phrase() -> None:
             None,
         ),
         ("Quota exceeded. Check your plan and billing details.", UpstreamFailureKind.QUOTA, None),
+        ("Your API key has reached its spend limit.", UpstreamFailureKind.QUOTA, None),
+        ("Your API project has reached its spend limit.", UpstreamFailureKind.QUOTA, None),
+        (
+            "Your API organization has reached its spend limit.",
+            UpstreamFailureKind.QUOTA,
+            None,
+        ),
+        (
+            "You've reached your spend limit. Contact your administrator for more access.",
+            UpstreamFailureKind.QUOTA,
+            None,
+        ),
         ("rate limit exceeded: slow down", UpstreamFailureKind.RATE_LIMITED, None),
         ("unexpected status 429 Too Many Requests: {}", UpstreamFailureKind.RATE_LIMITED, None),
         ("unexpected status 401 Unauthorized: {}", UpstreamFailureKind.AUTH, None),
