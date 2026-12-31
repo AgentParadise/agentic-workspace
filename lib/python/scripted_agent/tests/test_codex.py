@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +31,13 @@ from tests.fixtures.codex_stream import CodexItemType, CodexStreamType
 from tests.fixtures.consumer_verdict import phase_verdict, read_verdict
 from tests.test_replay import RECORDING, FakeGit, _env, _exit, _models, _profile, _stream
 
-CODEX_RECORDING = RECORDING.parent / "v0.160.1_codex_exec_two-commands.jsonl"
-"""Captured by ``fixtures/record_codex_exec.py`` from npm @openai/codex@0.160.1."""
+CODEX_RECORDING = Path(
+    os.environ.get("AGENTIC_CODEX_EXEC_RECORDING")
+    or RECORDING.parent / "v0.160.1_codex_exec_two-commands.jsonl"
+)
+"""Captured by ``fixtures/record_codex_exec.py`` from npm @openai/codex@0.160.1, or the
+one ``scripts/check-built-image.py`` has just recorded."""
+CODEX_VERSION = os.environ.get("AGENTIC_CODEX_EXEC_VERSION", "0.160.1")
 VENDORED_CODEX_STREAM_SHA256 = "1039dac7048456f16b8b9b67053a82a802c9e20dc3c652fcedc2f049b5718da1"
 
 
@@ -39,7 +45,7 @@ def _codex_stream(**overrides: Any) -> dict[str, Any]:
     codex = {
         "harness": "codex",
         "recording": str(CODEX_RECORDING),
-        "cli_version": "0.160.1",
+        "cli_version": CODEX_VERSION,
         "tool_uses": 2,
     }
     return _stream(**{**codex, **overrides})
@@ -103,7 +109,7 @@ def test_the_vendored_consumer_vocabulary_is_upstreams() -> None:
 
 def test_the_capture_is_what_the_consumer_reads_before_replay() -> None:
     rows = [json.loads(line) for line in CODEX_RECORDING.read_text().splitlines()]
-    assert rows[0]["_recording"]["cli_version"] == "0.160.1"
+    assert rows[0]["_recording"]["cli_version"] == CODEX_VERSION
     model, starts, verdict = _observed(rows[1:])
     assert (model, starts) == (None, 2)
     assert verdict.status == phase_verdict.VerdictStatus.NOT_REPORTED

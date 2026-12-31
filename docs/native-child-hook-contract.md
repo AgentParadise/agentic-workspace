@@ -769,7 +769,10 @@ Unchanged for this contract:
   result handed to PostToolUse as a JSON string (`core/src/tools/registry.rs`,
   `core/src/tools/handlers/multi_agents_common.rs`).
 - The mount targets and the masked names `.git`, `.agents`, `.codex`, `.aws`
-  (`protocol/src/permissions.rs`), except for the case listed under "to be run".
+  (`protocol/src/permissions.rs`). New is that the parents of a protected path
+  inside a writable root, such as the target of a `.git` file, are pinned by
+  descriptor (`linux-sandbox/src/bwrap.rs`), which the AppArmor profile has not
+  seen.
 
 Changed, and handled here:
 
@@ -805,79 +808,6 @@ Changed, with no adaptation:
 
 ### To be run in the built image before a release
 
-Build with `uv run scripts/build-provider.py omni-agent` and
-`uv run scripts/build-provider.py claude-cli`. Then, from the repository root:
-
-```bash
-IMAGE=omni-agent-workspace:latest
-SECCOMP=lib/python/agentic_isolation/agentic_isolation/seccomp/codex-sandbox.json
-# On an AppArmor host, load the profile and add
-#   --security-opt apparmor=agentic-codex-sandbox
-for module in codex_hooks codex_child claude_child cross_harness fail_closed \
-    degraded_launch shell_startup codex_sandbox_mode; do
-  docker run --rm --network none --security-opt "seccomp=$SECCOMP" \
-    -v "$PWD/lib/python/agentic_session_store:/src:ro" -w /src \
-    -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 --entrypoint bash "$IMAGE" -c '
-      export CLAUDE_NATIVE_TEST_BINARY=$(command -v claude)
-      export CODEX_NATIVE_TEST_BINARY=$(command -v codex)
-      python3 -m "tests.test_pinned_$1"' _ "$module" || echo "FAILED: $module"
-done
-docker run --rm --network none --security-opt "seccomp=$SECCOMP" \
-  -v "$PWD/lib/python/agentic_session_store:/src:ro" -w /home/agent \
-  --tmpfs /spool:uid=1000,gid=1000 \
-  -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 --entrypoint bash "$IMAGE" -c '
-    export CLAUDE_NATIVE_TEST_BINARY=$(command -v claude)
-    export CODEX_NATIVE_TEST_BINARY=$(command -v codex)
-    export AGENTIC_PINNED_ROOT=/home/agent/pinned
-    export AGENTIC_PINNED_WORKSPACE=/workspace AGENTIC_PINNED_SPOOL=/spool
-    python3 /src/tests/test_pinned_depth_three.py'
-```
-
-Sandbox under seccomp and AppArmor in enforce mode (the release workflow does
-this too; a run on a host without AppArmor does not count):
-
-```bash
-sudo apparmor_parser -r \
-  lib/python/agentic_isolation/agentic_isolation/apparmor/agentic-codex-sandbox
-(cd lib/python/agentic_isolation && AGENTIC_OMNI_AGENT_IMAGE=omni-agent-workspace:latest \
-  uv run --all-extras python -m pytest tests/integration/test_codex_sandbox_seccomp.py -q -rs)
-```
-
-No test covers a workspace whose `.git` is a file that points to a directory in
-the same writable root. There 0.179.0 pins parent directories by descriptor
-(`linux-sandbox/src/bwrap.rs`), which the AppArmor profile has not seen. In a
-production-policy workspace on an AppArmor host, run this and expect `ok`:
-
-```bash
-mkdir -p /workspace/meta/deep && cd /workspace
-git init -q --separate-git-dir /workspace/meta/deep/git /workspace
-codex sandbox -c 'sandbox_mode="workspace-write"' -- sh -c \
-  'touch probe meta/probe && ! touch meta/deep/git/probe 2>/dev/null && echo ok'
-```
-
-The credential round trip of ADR-042, over `http` for both CLIs and over `https`
-for Codex, which must send one `POST` and no `GET /models`:
-
-```bash
-(cd lib/python/agentic_isolation && \
-  AGENTIC_CANDIDATE_IMAGE=agentic-workspace-claude-cli:latest \
-  AGENTIC_CANDIDATE_CLAUDE_VERSION=2.1.358 AGENTIC_CANDIDATE_CODEX_VERSION=0.179.0 \
-  uv run --extra dev \
-  pytest tests/integration/test_candidate_credential_presentation.py -v)
-```
-
-Inside the image, with the repository mounted at `/repo` and a writable `/out`,
-the two reasons for this move and new recordings for the parsers:
-
-```bash
-codex exec --help | grep -- --no-subagents
-python3 /repo/lib/python/agentic_isolation/tests/fixtures/generate_codex_rollout.py \
-  "$(command -v codex)" /out/codex_rollout_0.179.0.jsonl
-python3 /repo/lib/python/scripted_agent/tests/fixtures/record_codex_exec.py \
-  "$(command -v codex)" /out/v0.179.0_codex_exec_two-commands.jsonl
-```
-
-No test or script exists yet for four points: `onFailure: block` stopping a call
-when the hook breaks; the presented credential when the upstream answers with a
-redirect, an error or a cut stream; a `v3` child; and a start with a read-only
-`$CODEX_HOME`. The commands in this section are themselves untried.
+- It proves, on the built images, that the pinned suites, the sandbox (also with a `.git` file), the credential round trip and our readers of new recordings work with the pinned CLIs.
+- Start: build both images, then `uv run scripts/check-built-image.py --omni-image omni-agent-workspace:latest --claude-image agentic-workspace-claude-cli:latest --claude-version 2.1.358 --codex-version 0.179.0`; only exit code 0 is a pass.
+- Open, covered by no step: `onFailure: block` when the hook breaks; the presented credential on a redirect, an error or a cut stream; a `v3` child; a read-only `$CODEX_HOME`. The script itself has only run against a stand-in for Docker.

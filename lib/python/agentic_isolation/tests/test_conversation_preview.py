@@ -10,6 +10,7 @@ by tests/fixtures/generate_codex_rollout.py.
 from __future__ import annotations
 
 import json
+import os
 import tracemalloc
 from pathlib import Path
 from typing import Literal
@@ -123,10 +124,16 @@ def test_claude_child_transcript_previews_its_sidechain_rows() -> None:
     ]
 
 
-# 0.156.1 is what older stored sessions carry; 0.160.1 is the newest one recorded.
-@pytest.mark.parametrize("version", ["0.156.1", "0.160.1"])
-def test_real_codex_rollout_shows_only_the_human_turns(version: str) -> None:
-    content = (FIXTURES / f"codex_rollout_{version}.jsonl").read_bytes()
+# 0.156.1 is what older stored sessions carry; 0.160.1 is the newest one committed.
+# scripts/check-built-image.py names a rollout it has just recorded.
+ROLLOUTS = [FIXTURES / f"codex_rollout_{version}.jsonl" for version in ("0.156.1", "0.160.1")]
+if _NEW := os.environ.get("AGENTIC_CODEX_ROLLOUT"):
+    ROLLOUTS = [Path(_NEW)]
+
+
+@pytest.mark.parametrize("rollout", ROLLOUTS, ids=lambda path: path.stem)
+def test_real_codex_rollout_shows_only_the_human_turns(rollout: Path) -> None:
+    content = rollout.read_bytes()
     assert b"SECRET_REASONING" in content and b"TOOL_OUTPUT_SECRET" in content  # hazard present
     assert b"environment_context" in content  # injected user response_item present
     preview = CodexConversationReader().conversation(content)
