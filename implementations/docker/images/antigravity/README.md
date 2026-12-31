@@ -7,27 +7,26 @@ recipe and not the program.
 
 ## Build on a host
 
-On top of a published toolchain image, from the commit that image was built from
-(its `org.opencontainers.image.revision` label):
+Take the digest of a published toolchain image, and check out the commit it was
+built from (its `org.opencontainers.image.revision` label). Then:
 
 ```bash
-base=ghcr.io/agentparadise/agentic-workspace-toolchain@sha256:<digest>
-docker pull "$base"
-git checkout "$(docker image inspect "$base" \
-  --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
-uv run scripts/build-provider.py antigravity --build-arg TOOLCHAIN_IMAGE="$base"
-implementations/docker/images/antigravity/smoke/run.sh agentic-workspace-antigravity:latest
+implementations/docker/images/antigravity/build-on-host.sh \
+  ghcr.io/agentparadise/agentic-workspace-toolchain@sha256:DIGEST
 ```
 
-Another commit fails the build: `version.json` would name the wrong versions.
-The first toolchain release that contains this directory is the first usable base.
+It refuses another commit and a checkout with changes, builds
+`agentic-workspace-antigravity:latest`, runs the smoke test and stops at the first
+failure. The first toolchain release that contains this directory is the first
+usable base. To check the signature of the base, see
+[`docs/RELEASE.md`](../../../../docs/RELEASE.md).
 
 Without a published base, build `omni-agent`, `toolchain` and `antigravity` in
 this order with `scripts/build-provider.py`.
 
 ## Before a real login is used
 
-- The image holds no login. The official CLI keeps its own, and Google's terms do
+- The build puts no login into the image. The official CLI keeps its own, and Google's terms do
   not allow using it directly inside third-party software.
 - With "Enable Telemetry" on, Google may use what the CLI sees, code included, to
   improve its products. Turn it off in `/config`. It is a setting of the account,

@@ -11,8 +11,8 @@
 # only, and each host downloads the program from Google's own release. No release
 # workflow may build this image (scripts/tests/test_antigravity_image.py).
 #
-# NO LOGIN IS IN HERE. The official CLI holds its own login, and nothing of one
-# belongs in an image layer.
+# NO LOGIN. The build takes none as input, and nothing of one belongs in an image
+# layer. The checks below look for agy's own state in the agent's home only.
 #
 # BASE. TOOLCHAIN_IMAGE has no default, as in toolchain/Dockerfile. It must be
 # built from the same commit as this file, or the version manifest step fails.
@@ -36,6 +36,7 @@ USER root
 # /usr/local/bin/agy is a wrapper like those of claude and codex: no shell
 # startup file an agent can write reaches what the CLI starts.
 ARG AGY_CLI_VERSION
+ARG TOOLCHAIN_IMAGE
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "${arch}" in \
@@ -85,4 +86,14 @@ RUN set -eu; \
 
 USER agent
 
-LABEL agentic.agy_cli_version=${AGY_CLI_VERSION}
+# A published base carries toolchain's identity in its labels. This is another image.
+LABEL agentic.agy_cli_version=${AGY_CLI_VERSION} \
+      agentic.provider=${AGENTIC_PROVIDER} \
+      agentic.provider.version=${AGENTIC_PROVIDER_VERSION} \
+      agentic.image.channel=local \
+      org.opencontainers.image.title=agentic-workspace-antigravity \
+      org.opencontainers.image.description="toolchain plus the Antigravity CLI; built locally, never published" \
+      org.opencontainers.image.version=${AGENTIC_PROVIDER_VERSION} \
+      org.opencontainers.image.revision=${AGENTIC_BUILD_COMMIT} \
+      org.opencontainers.image.base.name=${TOOLCHAIN_IMAGE} \
+      org.opencontainers.image.base.digest=""
