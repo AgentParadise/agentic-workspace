@@ -20,7 +20,7 @@
 
 # Bump deliberately, and move both SHA256 pins with it: they are the digests of
 # the release's agy_cli_linux_*.tar.gz. Prefer a release that is a week old.
-ARG AGY_CLI_VERSION=1.6.3
+ARG AGY_CLI_VERSION=1.6.4
 ARG TOOLCHAIN_IMAGE
 # The base's digest. Empty for a base that was only built here and has none.
 ARG TOOLCHAIN_DIGEST=""
@@ -44,9 +44,9 @@ RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "${arch}" in \
       amd64) agy_arch=x64; \
-             agy_sha256=1896de6a1430d1d3d2441dacba76750fa1c525186acb7bdba4fd1a17d727417d ;; \
+             agy_sha256=67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0 ;; \
       arm64) agy_arch=arm64; \
-             agy_sha256=5706f8bdf8214035790e93fd4c334a330c139fe1b1812ec56eb41c0d322e6fac ;; \
+             agy_sha256=eeade1b2b4f13bb950c1eceea202ba3ed3476ddc09a356ee442c711293361564 ;; \
       *) echo "unsupported architecture for agy: ${arch}" >&2; exit 1 ;; \
     esac; \
     curl --fail --retry 3 -sSL -o /tmp/agy.tar.gz \
