@@ -50,6 +50,8 @@ EVENTS = tuple(CAPTURE_GROUPS)
 # Normalized identities reported by the pinned Codex 0.156.1 hooks/list API
 # for exactly the handlers in CAPTURE_GROUPS (recomputed 2026-09-25).
 # The offline pinned-binary test must pass whenever handler configuration changes.
+# test_codex_hook_config.py derives them again from the 0.179.0 source; the
+# 0.179.0 hooks/list API has not been asked yet.
 CAPTURE_HASHES = {
     "PreToolUse": (
         "pre_tool_use",

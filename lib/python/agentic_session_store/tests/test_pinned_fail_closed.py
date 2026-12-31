@@ -1,7 +1,8 @@
-"""Pinned Claude 2.1.358 and Codex 0.160.1 deny a child launch whose intent
+"""Pinned Claude 2.1.358 and Codex 0.179.0 deny a child launch whose intent
 cannot be recorded, offline and without credentials (syntropic137#1398).
 
-This is what it expects. It has not been run on Claude 2.1.358 yet.
+This is what it expects. It has not been run on Claude 2.1.358 or on Codex
+0.179.0 yet.
 
 Unguarded, both harnesses let the tool call proceed when a hook command cannot
 start or exceeds its timeout. These cases install the real capture hooks and
@@ -344,7 +345,7 @@ class PinnedFailClosed(unittest.TestCase):
     def test_codex_denies_unrecordable_launch(self):
         self.assertEqual(
             subprocess.check_output([CODEX, "--version"], text=True).strip(),
-            "codex-cli 0.160.1",
+            "codex-cli 0.179.0",
         )
         for mode in MODES:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:

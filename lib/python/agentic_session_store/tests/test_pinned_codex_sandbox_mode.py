@@ -1,5 +1,7 @@
 """Pinned Codex: the effective sandbox mode is the one syn-delegate chose.
 
+This is what it expects. It has not been run on Codex 0.179.0 yet.
+
 Runs the real pinned binary through syn-delegate against an offline Responses
 fixture, with no credentials. Codex states its effective sandbox mode in the
 permissions instructions it sends to the model, so the captured request is

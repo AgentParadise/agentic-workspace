@@ -1,7 +1,8 @@
 """Shell startup files cannot preempt the capture guard, against pinned
-Claude Code 2.1.358 and Codex 0.160.1 (syntropic137#1398).
+Claude Code 2.1.358 and Codex 0.179.0 (syntropic137#1398).
 
-This is what it expects. It has not been run on Claude 2.1.358 yet.
+This is what it expects. It has not been run on Claude 2.1.358 or on Codex
+0.179.0 yet.
 
 Codex runs hooks with the passwd shell and ``-c`` (``/bin/bash -c`` in the
 image); Claude runs ``/bin/sh -c``. A non-interactive ``bash -c`` reads only

@@ -1,7 +1,8 @@
 """A DEGRADED workspace launches native children even when nothing can record
-them (#27). Pinned Claude 2.1.358 and Codex 0.160.1, offline.
+them (#27). Pinned Claude 2.1.358 and Codex 0.179.0, offline.
 
-This is what it expects. It has not been run on Claude 2.1.358 yet.
+This is what it expects. It has not been run on Claude 2.1.358 or on Codex
+0.179.0 yet.
 
 test_pinned_fail_closed proves the installed guard DENIES a launch it cannot
 record. That is right while capture is on. When the session-store capability

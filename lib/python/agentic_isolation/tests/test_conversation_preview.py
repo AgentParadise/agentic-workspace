@@ -123,7 +123,7 @@ def test_claude_child_transcript_previews_its_sidechain_rows() -> None:
     ]
 
 
-# 0.156.1 is what older stored sessions carry; 0.160.1 is the pinned binary.
+# 0.156.1 is what older stored sessions carry; 0.160.1 is the newest one recorded.
 @pytest.mark.parametrize("version", ["0.156.1", "0.160.1"])
 def test_real_codex_rollout_shows_only_the_human_turns(version: str) -> None:
     content = (FIXTURES / f"codex_rollout_{version}.jsonl").read_bytes()
