@@ -344,7 +344,7 @@ def _codex_sessions(layout: Layout) -> set[str]:
 
 def _check_versions() -> None:
     for binary, version in (
-        (CLAUDE, "2.1.293 (Claude Code)"),
+        (CLAUDE, "2.1.358 (Claude Code)"),
         (CODEX, "codex-cli 0.160.1"),
     ):
         assert (
