@@ -125,8 +125,11 @@ def test_installed_hook_without_contract_denies_without_side_effect(
     assert not list(Path(environment[Env.SPOOL]).rglob("*.sqlite"))
 
 
+@pytest.mark.parametrize("version", ["v2", "v3"])
 @pytest.mark.parametrize("nested", [False, True])
-def test_v2_binds_exact_native_child_from_task_path(environment, tmp_path, nested):
+def test_binds_exact_native_child_from_task_path(
+    environment, tmp_path, nested, version
+):
     home = tmp_path / "home"
     sessions = home / "sessions"
     sessions.mkdir(parents=True)
@@ -140,7 +143,7 @@ def test_v2_binds_exact_native_child_from_task_path(environment, tmp_path, neste
                 "payload": {
                     "id": parent,
                     "session_id": "root",
-                    "multi_agent_version": "v2",
+                    "multi_agent_version": version,
                 },
             }
         )
@@ -158,7 +161,7 @@ def test_v2_binds_exact_native_child_from_task_path(environment, tmp_path, neste
     child = {
         "id": "child",
         "session_id": "root",
-        "multi_agent_version": "v2",
+        "multi_agent_version": version,
         "parent_thread_id": parent,
         "agent_path": task,
     }

@@ -1,4 +1,9 @@
-"""Bounded native identity lookup for Codex 0.156.1 task-path spawn replies."""
+"""Bounded native identity lookup for Codex task-path spawn replies.
+
+Observed on Codex 0.156.1 and 0.160.1 with `multi_agent_version` `v2`. `v3` is
+read from the 0.179.0 source, not observed: it uses the same spawn tool and task
+paths and writes its own version to the header.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +14,8 @@ from pathlib import Path
 
 MAX_HEADER_BYTES = 1024 * 1024
 MAX_SCAN_ENTRIES = 4096
+# Versions whose children are addressed by task path (`uses_v2_runtime`).
+TASK_PATH_VERSIONS = ("v2", "v3")
 
 
 def _header(path: Path) -> dict[str, object]:
@@ -61,7 +68,7 @@ def child_identity(root: Path, parent: str, task_path: object) -> str:
                 continue
             meta = _header(path)
             if (
-                meta.get("multi_agent_version") != "v2"
+                meta.get("multi_agent_version") not in TASK_PATH_VERSIONS
                 or meta.get("agent_path") != task_path
             ):
                 continue
