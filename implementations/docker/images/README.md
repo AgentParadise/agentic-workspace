@@ -10,6 +10,7 @@ Pre-configured Docker images for running AI agents in isolated environments.
 | `interactive-tmux` | Claude + Codex + Gemini interactive CLIs in one tmux session, driven from host via `docker exec tmux send-keys`/`capture-pane`. Built for Max-plan subscription billing where `-p` is unavailable. See [provider README](./interactive-tmux/README.md) and `EXP-05-interactive-tmux-provider.md` in the private `AgentParadise/experiments` archive, under `agentic-primitives/2026-06-15--tmux-workspace--lab-reports/`. | ❌ (interactive TUIs do not emit the stream-json events `-p` mode produces; see provider README for the planned event-capture arc) |
 | `omni-agent` | Claude and Codex on the shared capability runtime | ✅ |
 | `toolchain` | `omni-agent` plus a native toolchain: build-essential, pkg-config, unzip, rustup (no toolchain; the repo's `rust-toolchain.toml` installs one on first use), pnpm via corepack, bun, Vulkan loader + Mesa lavapipe (software Vulkan, no GPU) + vulkan-tools. Tool homes live under `/workspace/.tools`, cargo jobs follow the CPU quota. Built FROM an omni digest; compile smoke in [`toolchain/smoke/`](./toolchain/smoke/run.sh). | ✅ (inherited) |
+| `antigravity` | `toolchain` plus Google's Antigravity CLI (`agy`). **Built by each host, never published**: see its [README](./antigravity/README.md). | Inherited; not measured for `agy` |
 | `base` | Minimal secure base (no agent) | N/A |
 | `scripted-agent` | Load tests only: `claude-cli` with `claude`/`codex` replaced by the token-free [scripted-agent replayer](../../../lib/python/scripted_agent/README.md). Writes each phase's native Claude/Codex transcript and ships the pinned `apss-session-exporter`, so session-store captures it like a real run. Built FROM a claude-cli digest; replay smoke in [`scripted-agent/smoke/`](./scripted-agent/smoke/run.sh); never a production image. | ✅ (inherited; every model reported as `syn-scripted-agent`) |
 
@@ -48,7 +49,7 @@ with cosign, and never tagged `latest`. See [`docs/RELEASE.md`](../../../docs/RE
 | `toolchain` | `ghcr.io/agentparadise/agentic-workspace-toolchain` |
 | `scripted-agent` | `ghcr.io/agentparadise/agentic-workspace-scripted-agent` (load tests only) |
 
-`interactive-tmux` and `base` are not published. `scripted-agent` is built FROM
+`interactive-tmux`, `base` and `antigravity` are not published. `scripted-agent` is built FROM
 the claude-cli digest of the same run and passes the replay smoke in
 [`scripted-agent/smoke/`](./scripted-agent/smoke/run.sh) on both architectures
 before it is signed.
