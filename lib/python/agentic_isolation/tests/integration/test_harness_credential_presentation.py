@@ -147,7 +147,12 @@ CLASSES = {
 
 
 def _docker(
-    image: str, mount: Path, *argv: str, name: str | None = None, stdin: str | None = None
+    image: str,
+    mount: Path,
+    *argv: str,
+    name: str | None = None,
+    stdin: str | None = None,
+    policy: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     # Named runs are kept after exit for the host scan; the caller removes them.
     keep = ["--name", name] if name else ["--rm"]
@@ -161,6 +166,7 @@ def _docker(
             *interactive,
             "--network",
             "none",
+            *policy,
             "--entrypoint",
             argv[0],
             "-v",
@@ -260,10 +266,11 @@ def round_trip(
     *,
     base_url: str = BASE_URL,
     tls: dict[str, str] | None = None,
+    policy: tuple[str, ...] = (),
 ) -> None:
     for key, canary in HOST_CANARIES.items():
         monkeypatch.setenv(key, canary)
-    version = _docker(image, tmp_path, *harness.version_argv)
+    version = _docker(image, tmp_path, *harness.version_argv, policy=policy)
     assert version.stdout.strip() == harness.version, version.stderr
 
     entropy = SecretStr(secrets.token_urlsafe(32))
@@ -286,6 +293,7 @@ def round_trip(
                 "/probe/probe.py",
                 name=container,
                 stdin=json.dumps(_spec(harness, presented, tls)),
+                policy=policy,
             )
         assert run.returncode == 0, run.stderr
         report = {

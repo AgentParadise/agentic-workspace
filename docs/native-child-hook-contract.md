@@ -808,6 +808,6 @@ Changed, with no adaptation:
 
 ### To be run in the built image before a release
 
-- It proves, on the built images, that the pinned suites, the sandbox (also with a `.git` file), the credential round trip and our readers of new recordings work with the pinned CLIs.
+- A pass shows, for the two image IDs it prints and the versions given: every listed pinned test passed; the Codex sandbox works under our seccomp and AppArmor profiles, also with a `.git` file; the credential round trip holds; our readers read a rollout and exec events recorded by that Codex. `--no-subagents` is shown in the help, not in use.
 - Start: build both images, then `uv run scripts/check-built-image.py --omni-image omni-agent-workspace:latest --claude-image agentic-workspace-claude-cli:latest --claude-version 2.1.358 --codex-version 0.179.0`; only exit code 0 is a pass.
-- Open, covered by no step: `onFailure: block` when the hook breaks; the presented credential on a redirect, an error or a cut stream; a `v3` child; a read-only `$CODEX_HOME`. The script itself has only run against a stand-in for Docker.
+- Open, covered by no step: `onFailure: block` when the hook breaks; the presented credential on a redirect, an error or a cut stream; a `v3` child; a read-only `$CODEX_HOME`. Not shown either: that the loaded AppArmor profile has the text in this repository. Out of scope: someone who tampers with the machine or the script. The script itself has only run against a stand-in for Docker.

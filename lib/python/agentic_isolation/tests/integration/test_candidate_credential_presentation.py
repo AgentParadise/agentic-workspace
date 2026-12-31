@@ -14,8 +14,11 @@ Skipped, and shown as not run, unless a candidate is named:
     AGENTIC_CANDIDATE_CODEX_VERSION=0.179.0 \\
     uv run --extra dev pytest tests/integration/test_candidate_credential_presentation.py -v
 
-Needs Docker, and `openssl` on the host for the HTTPS case. Not covered: what the
-CLI does when the upstream answers with a redirect, an error or a cut stream.
+Needs `openssl` on the host for the HTTPS case, and Docker on a host with AppArmor
+and the agentic-codex-sandbox profile loaded: the containers run under the seccomp
+and AppArmor profiles of production, and Docker refuses one it does not know. Not
+covered: what the CLI does when the upstream answers with a redirect, an error or
+a cut stream.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+from agentic_isolation import CODEX_SANDBOX_APPARMOR_PROFILE, codex_sandbox_seccomp_profile
 from tests.integration.harness_credential_tls import self_signed
 from tests.integration.release_image import OVERRIDE_ENV, ReleaseImageError, release_image
 from tests.integration.test_harness_credential_presentation import (
@@ -36,6 +40,11 @@ from tests.integration.test_harness_credential_presentation import (
 )
 
 pytestmark = pytest.mark.integration
+
+POLICY = (
+    f"--security-opt=seccomp={codex_sandbox_seccomp_profile()}",
+    f"--security-opt=apparmor={CODEX_SANDBOX_APPARMOR_PROFILE}",
+)
 
 
 @pytest.fixture(scope="module")
@@ -64,7 +73,7 @@ def _candidate(name: str) -> HarnessClass:
 def test_candidate_cli_sends_only_the_wire_capability(
     name: str, image: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    round_trip(_candidate(name), image, tmp_path, monkeypatch)
+    round_trip(_candidate(name), image, tmp_path, monkeypatch, policy=POLICY)
 
 
 def test_candidate_codex_asks_an_https_upstream_for_nothing_but_the_turn(
@@ -79,4 +88,5 @@ def test_candidate_codex_asks_an_https_upstream_for_nothing_but_the_turn(
         monkeypatch,
         base_url=HTTPS_BASE_URL,
         tls=self_signed(tmp_path),
+        policy=POLICY,
     )

@@ -121,7 +121,8 @@ with tempfile.TemporaryDirectory() as t:
         except json.JSONDecodeError:
             continue  # codex prints non-JSON diagnostics; a recording holds events
         events.append({**event, "_offset_ms": offset})
-    assert proc.wait(timeout=60) == 0
+    print("rc", proc.wait(timeout=60))
+    assert proc.returncode == 0
 s.shutdown()
 header = {
     "_recording": {

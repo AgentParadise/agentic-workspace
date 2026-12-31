@@ -31,13 +31,13 @@ from tests.fixtures.codex_stream import CodexItemType, CodexStreamType
 from tests.fixtures.consumer_verdict import phase_verdict, read_verdict
 from tests.test_replay import RECORDING, FakeGit, _env, _exit, _models, _profile, _stream
 
-CODEX_RECORDING = Path(
-    os.environ.get("AGENTIC_CODEX_EXEC_RECORDING")
-    or RECORDING.parent / "v0.160.1_codex_exec_two-commands.jsonl"
-)
+CODEX_RECORDING = RECORDING.parent / "v0.160.1_codex_exec_two-commands.jsonl"
 """Captured by ``fixtures/record_codex_exec.py`` from npm @openai/codex@0.160.1, or the
 one ``scripts/check-built-image.py`` has just recorded."""
-CODEX_VERSION = os.environ.get("AGENTIC_CODEX_EXEC_VERSION", "0.160.1")
+CODEX_VERSION = "0.160.1"
+if _NEW := os.environ.get("AGENTIC_CODEX_EXEC_RECORDING"):
+    # Both or neither: a version alone would relabel the committed recording.
+    CODEX_RECORDING, CODEX_VERSION = Path(_NEW), os.environ["AGENTIC_CODEX_EXEC_VERSION"]
 VENDORED_CODEX_STREAM_SHA256 = "1039dac7048456f16b8b9b67053a82a802c9e20dc3c652fcedc2f049b5718da1"
 
 
