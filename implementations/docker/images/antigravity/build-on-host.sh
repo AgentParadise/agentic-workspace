@@ -23,6 +23,7 @@ revision="$(docker image inspect "$base" \
 [ "$(git rev-parse HEAD)" = "$revision" ] \
   || die "the base was built from another commit. Run: git fetch origin $revision && git checkout --detach $revision"
 
-uv run scripts/build-provider.py antigravity --tag "$tag" --build-arg "TOOLCHAIN_IMAGE=$base"
-implementations/docker/images/antigravity/smoke/run.sh "$tag"
+uv run scripts/build-provider.py antigravity --tag "$tag" \
+  --build-arg "TOOLCHAIN_IMAGE=$base" --build-arg "TOOLCHAIN_DIGEST=${base#*@}"
+implementations/docker/images/antigravity/smoke/run.sh "$tag" "$base"
 docker image inspect "$tag" --format "built $tag {{.Id}}"

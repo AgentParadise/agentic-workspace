@@ -1,10 +1,11 @@
 #!/bin/bash
 # Antigravity image smoke test. Uses no login and no network.
 #
-# Usage: implementations/docker/images/antigravity/smoke/run.sh IMAGE
+# Usage: implementations/docker/images/antigravity/smoke/run.sh IMAGE [TOOLCHAIN@sha256:DIGEST]
 set -euo pipefail
 
-image="${1:?usage: run.sh IMAGE}"
+image="${1:?usage: run.sh IMAGE [TOOLCHAIN@sha256:DIGEST]}"
+base="${2:-}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="${here}/../../../../.."
 
@@ -18,8 +19,26 @@ config() { docker image inspect "$image" --format "$1"; }
 [ "$(config '{{json .Config.Entrypoint}}')" = '["/opt/agentic/toolchain-entrypoint.sh"]' ] || fail "not toolchain's entrypoint"
 [ "$(config '{{json .Config.Cmd}}')" = '["bash"]' ] || fail "not toolchain's command"
 [ "$(config '{{.Config.User}}')" = agent ] || fail "does not run as the agent"
-[ "$(config '{{index .Config.Labels "agentic.provider"}}')" = antigravity ] || fail "labelled as another image"
-[ "$(config '{{index .Config.Labels "agentic.agy_cli_version"}}')" = "$version" ] || fail "labelled with another agy"
+
+# A label left out here would be the base's, and name the wrong image.
+label() {
+  local got
+  got="$(config "{{index .Config.Labels \"$1\"}}")"
+  [ "$got" = "$2" ] || fail "label $1 is '$got', expected '$2'"
+}
+args="$(uv run --no-project "${root}/scripts/version_manifest.py" build-args antigravity)"
+arg() { sed -n "s/^$1=//p" <<<"$args"; }
+label agentic.provider antigravity
+label agentic.provider.version "$(arg AGENTIC_PROVIDER_VERSION)"
+label agentic.agy_cli_version "$version"
+label agentic.image.channel local
+label org.opencontainers.image.title agentic-workspace-antigravity
+label org.opencontainers.image.version "$(arg AGENTIC_PROVIDER_VERSION)"
+label org.opencontainers.image.revision "$(arg AGENTIC_BUILD_COMMIT)"
+if [ -n "$base" ]; then
+  label org.opencontainers.image.base.name "$base"
+  label org.opencontainers.image.base.digest "${base#*@}"
+fi
 
 docker run --rm --network none --cpus 2 \
   --tmpfs "/home/agent:rw,exec,nosuid,size=128m,uid=1000,gid=1000" \

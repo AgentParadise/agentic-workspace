@@ -22,6 +22,8 @@
 # the release's agy_cli_linux_*.tar.gz. Prefer a release that is a week old.
 ARG AGY_CLI_VERSION=1.6.3
 ARG TOOLCHAIN_IMAGE
+# The base's digest. Empty for a base that was only built here and has none.
+ARG TOOLCHAIN_DIGEST=""
 
 FROM ${TOOLCHAIN_IMAGE}
 
@@ -37,6 +39,7 @@ USER root
 # startup file an agent can write reaches what the CLI starts.
 ARG AGY_CLI_VERSION
 ARG TOOLCHAIN_IMAGE
+ARG TOOLCHAIN_DIGEST
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "${arch}" in \
@@ -96,4 +99,4 @@ LABEL agentic.agy_cli_version=${AGY_CLI_VERSION} \
       org.opencontainers.image.version=${AGENTIC_PROVIDER_VERSION} \
       org.opencontainers.image.revision=${AGENTIC_BUILD_COMMIT} \
       org.opencontainers.image.base.name=${TOOLCHAIN_IMAGE} \
-      org.opencontainers.image.base.digest=""
+      org.opencontainers.image.base.digest=${TOOLCHAIN_DIGEST}

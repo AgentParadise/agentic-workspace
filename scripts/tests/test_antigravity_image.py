@@ -34,22 +34,31 @@ def test_only_the_release_workflow_may_write_packages() -> None:
 
 
 def test_the_release_workflow_publishes_the_listed_images_and_no_other() -> None:
+    """Each publishing job builds the Dockerfile of its own provider, and pushes once."""
     text = RELEASE.read_text()
-    jobs = re.findall(
-        r"^ +PROVIDER: (.+)\n +IMAGE: ghcr\.io/agentparadise/(.+)$", text, re.M
-    )
-    assert dict(jobs) == PUBLISHED
-    # One job, one permission, one push. None takes its provider from elsewhere.
-    pushes = re.findall(
-        r"outputs: type=image,name=\$\{\{ env\.IMAGE \}\},.*push=true", text
-    )
-    assert (
-        len(jobs)
-        == len(pushes)
-        == text.count("push=true")
-        == text.count("packages: write")
-        == len(re.findall(r"^ +PROVIDER:", text, re.M))
-    )
+    assert "antigravity" not in text.lower()
+    jobs = [
+        job
+        for job in re.split(r"^  (?=[a-z][a-z0-9-]*:$)", text, flags=re.M)
+        if "packages: write" in job
+    ]
+    published = {}
+    for job in jobs:
+        (provider,) = re.findall(r"^ +PROVIDER: (.+)$", job, re.M)
+        (package,) = re.findall(r"^ +IMAGE: ghcr\.io/agentparadise/(.+)$", job, re.M)
+        published[provider] = package
+        (dockerfile,) = re.findall(r"^ +file: (.+)$", job, re.M)
+        assert dockerfile in {
+            "build/${{ env.PROVIDER }}/Dockerfile",
+            "implementations/docker/images/${{ env.PROVIDER }}/Dockerfile",
+        }
+        (context,) = re.findall(r"^ +context: (.+)$", job, re.M)
+        assert context in {"build/${{ env.PROVIDER }}", "."}
+        (output,) = re.findall(r"^ +outputs: (type=.+)$", job, re.M)
+        assert output.startswith("type=image,name=${{ env.IMAGE }},")
+        assert job.count("docker/build-push-action@") == 1
+        assert not re.search(r"docker (image )?push|--push|push: true", job)
+    assert published == PUBLISHED
 
 
 def test_every_image_with_a_version_manifest_is_published_except_this_one() -> None:

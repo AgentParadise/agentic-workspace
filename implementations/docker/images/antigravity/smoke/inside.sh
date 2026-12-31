@@ -13,6 +13,8 @@ fail() { printf '[smoke] FAIL: %s\n' "$*" >&2; exit 1; }
 [ "$(command -v agy)" = /usr/local/bin/agy ] || fail "agy is $(command -v agy)"
 got="$(agy --version)"
 [ "$got" = "$want" ] || fail "agy reports '$got', the recipe pins '$want'"
+listed="$(python3 -c 'import json; print(json.load(open("/opt/agentic/version.json"))["components"]["agy_cli"])')"
+[ "$listed" = "$want" ] || fail "version.json lists agy '$listed', the recipe pins '$want'"
 echo "[smoke] agy ${got}"
 
 # The agent can replace neither the program nor its wrapper.
