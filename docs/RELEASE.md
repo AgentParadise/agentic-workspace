@@ -115,6 +115,8 @@ holds exactly these fields, no more (Syntropic137 parses it with
   adds `rustup` and `bun`; `scripted-agent` inherits claude-cli's, drops
   `claude_cli` and `codex_cli` (it uninstalls both) and adds `scripted_agent`
   and `apss_session_exporter`.
+  `antigravity`, which each host builds and nobody releases, inherits
+  toolchain's and adds `agy_cli`.
   An inheriting build fails if its base has no manifest.
 - **Written from build args.** `scripts/version_manifest.py build-args
   <provider>` prints the `AGENTIC_*` args (provider, version, manifest sha256,

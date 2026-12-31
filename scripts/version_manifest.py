@@ -47,8 +47,9 @@ VERSION_JSON_PATH = "/opt/agentic/version.json"
 ROOT = Path(__file__).resolve().parents[1]
 IMAGES_DIR = ROOT / "implementations" / "docker" / "images"
 
-#: The images that ship a manifest, in release order. Each must name these
-#: components, checked by ``check``; anything else an image lists is extra.
+#: The images that ship a manifest, in release order, then antigravity, which each
+#: host builds and nobody releases. Each must name these components, checked by
+#: ``check``; anything else an image lists is extra.
 REQUIRED_COMPONENTS: dict[str, frozenset[str]] = {
     "claude-cli": frozenset({"claude_cli", "codex_cli"}),
     "omni-agent": frozenset({"claude_cli", "codex_cli", "apss_session_exporter"}),
@@ -56,6 +57,16 @@ REQUIRED_COMPONENTS: dict[str, frozenset[str]] = {
         {"claude_cli", "codex_cli", "apss_session_exporter", "rustup", "bun"}
     ),
     "scripted-agent": frozenset({"scripted_agent", "apss_session_exporter"}),
+    "antigravity": frozenset(
+        {
+            "claude_cli",
+            "codex_cli",
+            "apss_session_exporter",
+            "rustup",
+            "bun",
+            "agy_cli",
+        }
+    ),
 }
 
 #: Components an image must NOT list: scripted-agent uninstalls both real

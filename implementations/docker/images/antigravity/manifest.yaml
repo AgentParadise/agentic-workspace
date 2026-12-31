@@ -1,0 +1,57 @@
+# Antigravity Workspace Provider Manifest
+# The toolchain image plus Google's Antigravity CLI. Each host builds it for
+# itself. It is never published: see the Dockerfile header.
+#
+# See ADR-027: Provider-Based Workspace Images
+# See ADR-040 section 12: The workspace image contract
+
+name: antigravity
+version: "0.1.0"
+description: >-
+  toolchain (claude + codex + native toolchain) plus the Antigravity CLI (agy).
+  Built locally by each host, never published.
+
+base:
+  image: toolchain
+
+image:
+  dockerfile: ./Dockerfile
+  tag: agentic-workspace-antigravity
+  context: ../../..
+  args:
+    # The tag scripts/build-provider.py gives a toolchain build. A host that
+    # starts from a published toolchain passes its digest instead (README.md).
+    TOOLCHAIN_IMAGE: agentic-workspace-toolchain:latest
+
+runtime:
+  agent: claude
+  agents:
+    - claude
+    - codex
+    - agy
+  modes:
+    - headless
+  # The default agent's, as in omni-agent. Not measured for agy.
+  otel_native: true
+
+plugins:
+  include: []
+  inherited_from: omni-agent
+
+security:
+  non_root: true
+  user: agent
+  uid: 1000
+  gid: 1000
+  no_setuid: true
+  read_only_paths:
+    - /opt/agentic
+  network:
+    enabled: true
+    allowed_hosts: []
+
+labels:
+  org.opencontainers.image.title: "Agentic Workspace - Antigravity"
+  org.opencontainers.image.description: "toolchain plus the Antigravity CLI; built locally, never published"
+  org.opencontainers.image.vendor: "Agentic Workspace"
+  org.opencontainers.image.source: "https://github.com/AgentParadise/agentic-workspace"

@@ -5,7 +5,7 @@
 #   IMAGE     local tag or registry reference (resolve an index to its
 #             per-platform child first when checking several platforms; see
 #             toolchain/smoke/run.sh)
-#   PROVIDER  claude-cli | omni-agent | toolchain | scripted-agent
+#   PROVIDER  claude-cli | omni-agent | toolchain | scripted-agent | antigravity
 #   PLATFORM  optional, e.g. linux/arm64
 #
 # Reads the file out of the image (no entrypoint, no network) and runs
