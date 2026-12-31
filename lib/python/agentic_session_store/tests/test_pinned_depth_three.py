@@ -1,5 +1,8 @@
 """Pinned Claude and Codex, depth three, in the workspace's real layout.
 
+This is what it expects. It has not been run on Claude 2.1.358 or on Codex
+0.179.0 yet.
+
 agentic-workspace#19, #20 and #21. Offline Messages and Responses fixtures,
 no credentials, network-disabled container. Unlike
 ``test_pinned_cross_harness.py`` nothing a delegate needs is under its
@@ -344,8 +347,8 @@ def _codex_sessions(layout: Layout) -> set[str]:
 
 def _check_versions() -> None:
     for binary, version in (
-        (CLAUDE, "2.1.293 (Claude Code)"),
-        (CODEX, "codex-cli 0.160.1"),
+        (CLAUDE, "2.1.358 (Claude Code)"),
+        (CODEX, "codex-cli 0.179.0"),
     ):
         assert (
             subprocess.check_output([binary or "", "--version"], text=True).strip()

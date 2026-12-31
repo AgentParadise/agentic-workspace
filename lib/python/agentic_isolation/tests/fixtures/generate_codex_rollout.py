@@ -115,6 +115,7 @@ with tempfile.TemporaryDirectory() as t:
         stdin=subprocess.DEVNULL,
     )
     print("rc", r.returncode, r.stderr[-500:])
+    r.check_returncode()  # a rollout of a failed run is no fixture
     files = sorted(home.glob("sessions/**/rollout-*.jsonl"))
     print(files)
     pathlib.Path(OUT).write_bytes(files[0].read_bytes())

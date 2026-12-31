@@ -38,10 +38,10 @@
 # pull the value in. Bump deliberately — controls JSONL output contract,
 # tool names (Agent vs Task), stream-json event schema, hook event names.
 # See ClaudeToolName in agentic_events.types.
-ARG CLAUDE_CLI_VERSION=2.1.293
+ARG CLAUDE_CLI_VERSION=2.1.358
 # Codex CLI is installed alongside claude so a phase's primary agent can
 # delegate one-shot to the other harness (opt-in via agent.allow_delegation).
-ARG CODEX_CLI_VERSION=0.160.1
+ARG CODEX_CLI_VERSION=0.179.0
 # Keep this aligned with Agentic Skills' validated installer contract.
 ARG SKILLS_CLI_VERSION=1.7.0
 # Playwright CLI for headless browser QA. Exact pin: the CLI version decides

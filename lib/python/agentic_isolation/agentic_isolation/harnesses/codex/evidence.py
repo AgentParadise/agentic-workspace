@@ -1,4 +1,9 @@
-"""Codex rollout header references, pinned against rust-v0.160.1 protocol.rs (fields read here unchanged since 0.156.1).
+"""Codex rollout header references, checked against rust-v0.160.1 protocol.rs.
+
+The fields read here are unchanged since 0.156.1.
+
+The rust-v0.179.0 source keeps those fields and adds `multi_agent_version` `v3`,
+which runs on the v2 thread tree. No real v3 rollout has been read yet.
 
 Only the first session_meta is the current thread header. Later metadata may
 belong to inherited fork history and must never replace this identity.
@@ -7,6 +12,10 @@ belong to inherited fork history and must never replace this identity.
 from __future__ import annotations
 
 from agentic_isolation.harnesses.evidence import NativeEvidence, NativeLink, WireModel, read_rows
+
+#: Versions in which `session_id` names the whole tree and `id` the thread
+#: (`MultiAgentVersion::uses_v2_runtime`).
+SHARED_SESSION_VERSIONS = frozenset({"v2", "v3"})
 
 
 class _Spawn(WireModel):
@@ -52,12 +61,10 @@ class CodexNativeEvidenceReader:
             return NativeEvidence(native_id=None, issues=(*issues, "canonical_header_unreadable"))
         if meta is None:
             return NativeEvidence(native_id=None, issues=(*issues, "canonical_header_unreadable"))
-        native = meta.id if meta.multi_agent_version == "v2" else meta.session_id or meta.id
+        shared = meta.multi_agent_version in SHARED_SESSION_VERSIONS
+        native = meta.id if shared else meta.session_id or meta.id
         if not native or (
-            meta.multi_agent_version != "v2"
-            and meta.session_id
-            and meta.id
-            and meta.session_id != meta.id
+            not shared and meta.session_id and meta.id and meta.session_id != meta.id
         ):
             return NativeEvidence(
                 native_id=None, issues=(*issues, "identity_missing_or_conflicting")
@@ -91,7 +98,7 @@ class CodexNativeEvidenceReader:
             )
         return NativeEvidence(
             native_id=native,
-            root_id=meta.session_id if meta.multi_agent_version == "v2" else None,
+            root_id=meta.session_id if shared else None,
             identity_lines=(line,),
             links=links,
             issues=(*issues, *(("parent_identity_conflict",) if len(parents) > 1 else ())),

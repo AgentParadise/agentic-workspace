@@ -1,5 +1,7 @@
 """Composition retains user hooks, permissions and unrelated TOML types."""
 
+import hashlib
+import json
 import tomllib
 
 import pytest
@@ -13,6 +15,40 @@ from agentic_session_store.codex_hook_config import (
     TOOL_MATCHER,
     merge_capture_hooks,
 )
+
+
+def codex_trust_hash(label: str, group: dict) -> str:
+    """Codex's `hook_hash` for one command handler, from its source.
+
+    `codex-rs/hooks/src/engine/discovery.rs` (`NormalizedHookIdentity`) and
+    `codex-rs/config/src/fingerprint.rs` (`version_for_toml`), read at
+    rust-v0.160.1 and rust-v0.179.0: SHA-256 of the compact JSON with sorted
+    keys. `async` is always written; an unset optional field is left out.
+    """
+    (handler,) = group["hooks"]
+    identity = {
+        "event_name": label,
+        **group,
+        "hooks": [{"async": False, **handler}],
+    }
+    text = json.dumps(
+        identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("event", CAPTURE_GROUPS)
+def test_capture_hashes_follow_from_the_codex_source(event: str) -> None:
+    label, digest = CAPTURE_HASHES[event]
+    assert codex_trust_hash(label, CAPTURE_GROUPS[event]) == digest
+
+
+def test_a_failure_policy_needs_a_new_trust_hash() -> None:
+    # 0.179.0 hashes `onFailure` when it is set; 0.160.1 does not know the field.
+    label, digest = CAPTURE_HASHES["PreToolUse"]
+    group = CAPTURE_GROUPS["PreToolUse"]
+    blocking = {**group, "hooks": [{**group["hooks"][0], "onFailure": "block"}]}
+    assert codex_trust_hash(label, blocking) != digest
 
 
 @pytest.mark.parametrize(

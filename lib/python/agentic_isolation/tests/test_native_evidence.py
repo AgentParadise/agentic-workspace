@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from agentic_isolation.harnesses import EvidenceHarnessPlugin, get_harness
 from agentic_isolation.harnesses.claude.evidence import ClaudeNativeEvidenceReader
 from agentic_isolation.harnesses.codex.evidence import CodexNativeEvidenceReader
@@ -131,16 +133,18 @@ def test_legacy_harvest_does_not_replace_child_identity_with_root() -> None:
     assert _resolve_session_id(lines, "/root/subagents/agent-child.jsonl") == "agent-child"
 
 
-def test_codex_v2_child_keeps_thread_identity_separate_from_shared_root() -> None:
+@pytest.mark.parametrize("version", ["v2", "v3"])
+def test_codex_child_keeps_thread_identity_separate_from_shared_root(version: str) -> None:
     from agentic_isolation.harnesses.codex.transcripts import _resolve_session_id
 
-    # Field semantics observed from the real 0.150.1 native-child fixture.
+    # Field semantics observed from the real 0.150.1 native-child fixture (v2); v3 is
+    # taken from the 0.179.0 source.
     row = {
         "type": "session_meta",
         "payload": {
             "id": "child-thread",
             "session_id": "root-session",
-            "multi_agent_version": "v2",
+            "multi_agent_version": version,
             "parent_thread_id": "immediate-parent",
             "source": {
                 "subagent": {

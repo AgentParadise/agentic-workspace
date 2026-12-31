@@ -39,6 +39,7 @@ from agentic_isolation.harnesses import (
     TranscriptExtractionResult,
     exec_argv,
 )
+from agentic_isolation.harnesses.codex.evidence import SHARED_SESSION_VERSIONS
 
 _TRANSCRIPT_ROOT_ABSENT_MARKER = "__agentic_isolation_codex_transcript_root_absent__"
 """Unique stdout marker meaning "the codex sessions root does not exist".
@@ -127,8 +128,10 @@ def _resolve_session_id(lines: list[str], source_path: str) -> str:
         payload = parsed.get("payload")
         if not isinstance(payload, dict):
             continue
-        # In pinned v2 rollouts, session_id is shared by the tree; id names this thread.
-        key = "id" if payload.get("multi_agent_version") == "v2" else "session_id"
+        # From v2 on, session_id is shared by the tree; id names this thread.
+        version = payload.get("multi_agent_version")
+        shared = isinstance(version, str) and version in SHARED_SESSION_VERSIONS
+        key = "id" if shared else "session_id"
         session_id = payload.get(key)
         if isinstance(session_id, str) and session_id:
             return session_id

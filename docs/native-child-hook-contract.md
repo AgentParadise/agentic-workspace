@@ -46,7 +46,7 @@ alter the capture contract below.
 
 ## Claude Code
 
-Workspace pin: 2.1.293. Current official
+Workspace pin: 2.1.358. Current official
 [hook reference](https://code.claude.com/docs/en/hooks) documents `agent_id` for
 SubagentStop, distinct from the parent `session_id`. The workspace stop handler
 now preserves this field, with the old `subagent_id` adapter spelling as a
@@ -745,3 +745,69 @@ creator fields (see `native-session-evidence.md`). The AppArmor half is
 verified in enforce mode by the release workflow's Integration Gate, which now
 runs `test_codex_sandbox_seccomp.py` against the built image with the profile
 loaded.
+
+
+## Source comparison for Codex 0.179.0, 2026-12-31 UTC (not run)
+
+The omni-agent and claude-cli images pin Codex 0.179.0. **Nothing in this
+section was measured on that binary.** It compares the public source at
+`rust-v0.160.1` and `rust-v0.179.0`; paths are below `codex-rs/`. Sections above
+record what was observed on earlier versions and are kept as history.
+
+Unchanged for this contract:
+
+- Trust hash. `hooks/src/engine/discovery.rs` (`NormalizedHookIdentity`) hashes
+  the same fields, and `config/src/fingerprint.rs` (`version_for_toml`) still takes
+  SHA-256 of the compact JSON with sorted keys. The new handler fields
+  `onFailure` and `includeWorkspaceRoots` (`protocol/src/hooks.rs`) are hashed only
+  when set. `test_codex_hook_config.py` derives the hashes in Python and gets the
+  present `CAPTURE_HASHES`, so they stay.
+- Exit 2 with nonempty stderr denies at PreToolUse. A spawn error, a timeout or
+  another exit still lets the call go on unless the handler says
+  `onFailure: block` (`hooks/src/events/pre_tool_use.rs`, `events/common.rs`).
+- The hook tool names `spawn_agent` and `collaborationspawn_agent`, and a spawn
+  result handed to PostToolUse as a JSON string (`core/src/tools/registry.rs`,
+  `core/src/tools/handlers/multi_agents_common.rs`).
+- The mount targets and the masked names `.git`, `.agents`, `.codex`, `.aws`
+  (`protocol/src/permissions.rs`). New is that the parents of a protected path
+  inside a writable root, such as the target of a `.git` file, are pinned by
+  descriptor (`linux-sandbox/src/bwrap.rs`), which the AppArmor profile has not
+  seen.
+
+Changed, and handled here:
+
+- `multi_agent_version` can be `v3` (`protocol/src/protocol.rs`). It uses the v2
+  spawn tool, task paths and shared session. The bundled model list selects no
+  `v3`, but a model list fetched from the server can. The child lookup and the
+  two rollout readers accept it. Without that, a `v3` child stays unbound, and its
+  rollout has no identity in one reader and the root's identity in the other.
+- A custom provider with an `https` base URL also gets `GET /models` with the
+  same credential (`model-provider/src/models_endpoint.rs`,
+  `supports_gateway_catalog`), because `api_key_model_discovery` is now on by default
+  (`features/src/lib.rs`). The presented config turns that request off. Retries
+  and redirects are as before. See ADR-042.
+- Spend limits have their own messages (`protocol/src/error.rs`) where 0.160.1
+  said `Quota exceeded.` They are still classified as quota.
+
+Changed, with no adaptation:
+
+- `codex exec` no longer sends its directory as an explicit `cwd` when it starts
+  a thread (`exec/src/lib.rs`), so a writable sandbox no longer makes the project
+  trusted (`app-server/src/request_processors/thread_processor.rs`). A project's
+  own `.codex/` configuration, with its hooks and MCP servers, stays off
+  unless the project is trusted, for example with `--trust`. Capture hooks are in
+  the user configuration and are not concerned.
+- `PreToolUse` can carry `review_only: true` for a recorded action that will not
+  run (`core/src/guardian/recorded_tool_call.rs`). Only an app-server client can
+  ask for that; for a spawn it would leave a pending intent.
+- The npm launcher replaces itself with the native binary where Node has
+  `process.execve` (`codex-cli/bin/codex.js`, outside `codex-rs/`), so no `node`
+  parent process remains.
+- Capture hooks do not set `onFailure`. The guard already denies when the recorder
+  fails. Setting it needs a new trust hash, which 0.160.1 would not compute.
+
+### To be run in the built image before a release
+
+- A pass shows, for the two image IDs it prints and the versions given: every listed pinned test passed; the Codex sandbox works under our seccomp and AppArmor profiles, also with a `.git` file; the credential round trip holds; our readers read a rollout and exec events recorded by that Codex. `--no-subagents` is shown in the help, not in use.
+- Start: build both images, then `uv run scripts/check-built-image.py --omni-image omni-agent-workspace:latest --claude-image agentic-workspace-claude-cli:latest --claude-version 2.1.358 --codex-version 0.179.0`; only exit code 0 is a pass.
+- Open, covered by no step: `onFailure: block` when the hook breaks; the presented credential on a redirect, an error or a cut stream; a `v3` child; a read-only `$CODEX_HOME`. Not shown either: that the loaded AppArmor profile has the text in this repository. Out of scope: someone who tampers with the machine or the script. The script itself has only run against a stand-in for Docker.

@@ -6,11 +6,11 @@ login-failure tracing line codex writes to stdout. Each phrase is searched
 for anywhere in it, so a caller's own prefix (Syntropic137 writes
 ``codex reported: <message>``) does not hide it.
 
-Every phrase below is codex's own, from ``codex-rs/protocol/src/error.rs``
-or a recorded run; codex spells its apostrophes both ways (``You’ve`` in
-source, ``You've`` in a recorded line), so both are accepted. A phrasing not
-listed reads as UNKNOWN, the safe direction to be wrong in: it is not
-retried.
+Every phrase below is codex's own, from ``codex-rs/protocol/src/error.rs``,
+``codex-rs/codex-api/src/api_bridge.rs`` or a recorded run; codex spells its
+apostrophes both ways (``You’ve`` in source, ``You've`` in a recorded line), so
+both are accepted. A phrasing not listed reads as UNKNOWN, the safe direction to
+be wrong in: it is not retried.
 """
 
 from __future__ import annotations
@@ -30,6 +30,15 @@ _PHRASES: tuple[tuple[re.Pattern[str], UpstreamFailureKind], ...] = (
     # `UsageLimitReached`, every variant; and `QuotaExceeded`.
     (re.compile(r"You['’]ve hit your usage limit", re.IGNORECASE), _KIND.QUOTA),
     (re.compile(r"Quota exceeded\. Check your plan and billing details\."), _KIND.QUOTA),
+    # `APISpendLimitExceeded`, which 0.160.1 reported as `QuotaExceeded`, and the text
+    # `GatewaySpendLimitExceeded` falls back to. From the 0.179.0 source, not observed.
+    (
+        re.compile(
+            r"Your API (?:key|project|organization) has reached its spend limit\."
+            r"|You['’]ve reached your spend limit\."
+        ),
+        _KIND.QUOTA,
+    ),
     # `ServerOverloaded`, observed live in syntropic137#1303.
     (re.compile(r"Selected model is at capacity\. Please try a different model\."), _KIND.CAPACITY),
     # `RateLimitExceeded`, and an HTTP 429 in `unexpected status 429 Too Many Requests: ...`.

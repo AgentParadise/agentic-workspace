@@ -1,4 +1,8 @@
-"""Actual Claude -> Codex -> Claude with an offline model fixture, no credentials."""
+"""Actual Claude -> Codex -> Claude with an offline model fixture, no credentials.
+
+This is what it expects. It has not been run on Claude 2.1.358 or on Codex
+0.179.0 yet.
+"""
 
 import json
 import os
@@ -27,8 +31,8 @@ ENABLED = os.environ.get("CLAUDE_NATIVE_TEST_BINARY") and os.environ.get(
 @unittest.skipUnless(ENABLED, "Set both pinned native test binaries")
 def test_real_cross_harness_depth_three(tmp_path):
     for binary, version in (
-        ("claude", "2.1.293 (Claude Code)"),
-        ("codex", "codex-cli 0.160.1"),
+        ("claude", "2.1.358 (Claude Code)"),
+        ("codex", "codex-cli 0.179.0"),
     ):
         assert (
             subprocess.check_output([binary, "--version"], text=True).strip() == version

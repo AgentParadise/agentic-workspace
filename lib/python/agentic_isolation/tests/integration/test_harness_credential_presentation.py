@@ -59,6 +59,7 @@ PORT = 18080
 # The broker authority as the sandbox sees it; loopback because the
 # container has no network and the fake upstream runs beside the CLI.
 BASE_URL = f"http://127.0.0.1:{PORT}"
+HTTPS_BASE_URL = f"https://127.0.0.1:{PORT}"
 CREDENTIAL_HEADERS = {
     "authorization",
     "x-api-key",
@@ -99,7 +100,8 @@ class HarnessClass:
     version_argv: tuple[str, ...]
     version: str
     argv: tuple[str, ...]
-    # Non-credential env the workspace sets anyway; {HOME} is the probe's home.
+    # Non-credential env the workspace sets anyway; {HOME} is the probe's home,
+    # {CA} the certificate of its HTTPS upstream.
     workspace_env: dict[str, str]
     model_path: str
     # The standard auth header and scheme prefix the broker hashes behind.
@@ -145,7 +147,12 @@ CLASSES = {
 
 
 def _docker(
-    image: str, mount: Path, *argv: str, name: str | None = None, stdin: str | None = None
+    image: str,
+    mount: Path,
+    *argv: str,
+    name: str | None = None,
+    stdin: str | None = None,
+    policy: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     # Named runs are kept after exit for the host scan; the caller removes them.
     keep = ["--name", name] if name else ["--rm"]
@@ -159,6 +166,7 @@ def _docker(
             *interactive,
             "--network",
             "none",
+            *policy,
             "--entrypoint",
             argv[0],
             "-v",
@@ -174,7 +182,9 @@ def _docker(
     )
 
 
-def _spec(harness: HarnessClass, presented: PresentedCredentials) -> dict[str, object]:
+def _spec(
+    harness: HarnessClass, presented: PresentedCredentials, tls: dict[str, str] | None
+) -> dict[str, object]:
     return {
         "argv": list(harness.argv),
         "env": {k: v.get_secret_value() for k, v in presented.env.items()},
@@ -188,6 +198,7 @@ def _spec(harness: HarnessClass, presented: PresentedCredentials) -> dict[str, o
         ],
         "workspace_env": harness.workspace_env,
         "port": PORT,
+        "tls": tls,
         "timeout": 90,
     }
 
@@ -247,20 +258,25 @@ def _assert_round_trip(
         assert not CREDENTIAL_SHAPED.findall(text.replace(wire, "")), where
 
 
-@pytest.mark.parametrize("name", sorted(CLASSES))
-def test_pinned_cli_sends_only_the_wire_capability(
-    name: str, image: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def round_trip(
+    harness: HarnessClass,
+    image: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    base_url: str = BASE_URL,
+    tls: dict[str, str] | None = None,
+    policy: tuple[str, ...] = (),
 ) -> None:
     for key, canary in HOST_CANARIES.items():
         monkeypatch.setenv(key, canary)
-    harness = CLASSES[name]
-    version = _docker(image, tmp_path, *harness.version_argv)
+    version = _docker(image, tmp_path, *harness.version_argv, policy=policy)
     assert version.stdout.strip() == harness.version, version.stderr
 
     entropy = SecretStr(secrets.token_urlsafe(32))
     wire = harness.presenter.wire_credential(entropy)
     stored_hash = hashlib.sha256(wire.get_secret_value().encode()).hexdigest()
-    presented = harness.presenter.present(wire, BASE_URL)
+    presented = harness.presenter.present(wire, base_url)
 
     # The image runs as its own non-root user; the mount must be readable.
     tmp_path.chmod(0o755)
@@ -276,7 +292,8 @@ def test_pinned_cli_sends_only_the_wire_capability(
                 "python3",
                 "/probe/probe.py",
                 name=container,
-                stdin=json.dumps(_spec(harness, presented)),
+                stdin=json.dumps(_spec(harness, presented, tls)),
+                policy=policy,
             )
         assert run.returncode == 0, run.stderr
         report = {
@@ -287,3 +304,10 @@ def test_pinned_cli_sends_only_the_wire_capability(
     finally:
         subprocess.run(["docker", "rm", "-f", container], capture_output=True, check=False)
     _assert_round_trip(harness, presented, stored_hash, wire.get_secret_value(), report)
+
+
+@pytest.mark.parametrize("name", sorted(CLASSES))
+def test_pinned_cli_sends_only_the_wire_capability(
+    name: str, image: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    round_trip(CLASSES[name], image, tmp_path, monkeypatch)

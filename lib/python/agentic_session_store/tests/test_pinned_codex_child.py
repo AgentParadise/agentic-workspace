@@ -1,4 +1,7 @@
-"""Real pinned Codex spawning with an offline Responses fixture, no credentials."""
+"""Real pinned Codex spawning with an offline Responses fixture, no credentials.
+
+This is what it expects. It has not been run on Codex 0.179.0 yet.
+"""
 
 import json
 import os
@@ -19,7 +22,7 @@ BINARY = os.environ.get("CODEX_NATIVE_TEST_BINARY")
 def test_native_v2_spawn_registers_before_binding(tmp_path: Path, shell_context=False):
     assert (
         subprocess.check_output([BINARY, "--version"], text=True).strip()
-        == "codex-cli 0.160.1"
+        == "codex-cli 0.179.0"
     )
     home = tmp_path / "home"
     home.mkdir()
