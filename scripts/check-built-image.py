@@ -299,13 +299,16 @@ CODEX_POLICY = ("--security-opt", f"seccomp={SECCOMP}", "--security-opt", f"appa
 
 def require_policy(args: Iterable[str]) -> None:
     """Exactly our seccomp and our AppArmor profile, once each, and nothing wider."""
-    joined = " ".join(args).replace("--security-opt=", "--security-opt ").split()
-    options = [value for flag, value in zip(joined, joined[1:]) if flag == "--security-opt"]
+    # Both spellings of the option. A path may hold spaces, so nothing is split at them.
+    flag, words = "--security-opt", []
+    for arg in args:
+        words += [flag, arg[len(flag) + 1 :]] if arg.startswith(f"{flag}=") else [arg]
+    options = [value for word, value in zip(words, words[1:]) if word == flag]
     for kind, wanted in (("seccomp", str(SECCOMP)), ("apparmor", PROFILE)):
         given = [o for o in options if o.startswith(kind)]
         if given != [f"{kind}={wanted}"]:
             raise ValueError(f"container policy: expected {kind}={wanted}, got {given}")
-    if any(arg.startswith("--privileged") for arg in joined):
+    if any(word.startswith("--privileged") for word in words):
         raise ValueError("container policy: --privileged")
 
 

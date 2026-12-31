@@ -441,6 +441,19 @@ def test_a_version_without_a_recording_does_not_relabel_the_committed_one() -> N
 # --- policy, environment, images ---------------------------------------------
 
 
+@pytest.mark.parametrize("joined", [True, False])
+def test_the_policy_may_name_a_path_with_spaces(
+    monkeypatch: pytest.MonkeyPatch, joined: bool
+) -> None:
+    monkeypatch.setattr(check, "SECCOMP", Path("/work/my repo/codex-sandbox.json"))
+    args: list[str] = []
+    for value in (f"seccomp={check.SECCOMP}", f"apparmor={check.PROFILE}"):
+        args += [f"--security-opt={value}"] if joined else ["--security-opt", value]
+    check.require_policy(args)
+    with pytest.raises(ValueError, match="seccomp"):
+        check.require_policy([a.replace("my repo", "my other repo") for a in args])
+
+
 @pytest.mark.parametrize(
     "policy",
     [
